@@ -42,29 +42,50 @@ use crate::obfuscate::{ObfuscateOptions, ObfuscationStats, Profile};
 use crate::visit::{walk_mut, VisitMut};
 use crate::{print, McVersion, PrintStyle, Shader};
 
+/// Individual AST rewrites enabled for obfuscation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TransformOptions {
+    /// Combine adjacent compatible declarations, including struct and block members.
     pub merge_declarations: bool,
+    /// Remove unnecessary blocks where scope and control flow are preserved.
     pub remove_braces: bool,
+    /// Shorten assignments such as `x=x+y` to `x+=y` where evaluation is equivalent.
     pub compound_assignment: bool,
+    /// Remove parameter names from function prototypes.
     pub strip_prototype_params: bool,
+    /// Omit the default Minecraft namespace from imports where the loader permits it.
     pub drop_default_namespace: bool,
+    /// Remove include version directives that cannot affect the importing stages.
     pub drop_include_version: bool,
+    /// Remove unreachable private definitions.
     pub remove_unused: bool,
+    /// Fold supported literal arithmetic when the result is exact.
     pub fold_constants: bool,
+    /// Shorten proven identity constructors and combine compatible swizzles.
     pub constructor_swizzles: bool,
+    /// Use exact integer arguments in eligible float-based constructors.
     pub constructor_int_literals: bool,
+    /// Inline eligible local initializers when evaluation and precision are preserved.
     pub inline_locals: bool,
+    /// Combine eligible conditional returns into a single ternary expression.
     pub return_ternary: bool,
+    /// Prefer one component spelling set for vector swizzles when it helps compression.
     pub swizzle_sets: bool,
+    /// Fold a compound assignment into the preceding local declaration where types agree.
     pub declaration_compound: bool,
+    /// Remove an `else` whose preceding branch always jumps, preserving the body scope.
     pub drop_else: bool,
+    /// Replace eligible file-private literal constants with their values.
     pub inline_global_constants: bool,
+    /// Replace identical literal arguments of a vector constructor with one scalar.
+    pub constructor_splats: bool,
+    /// Use exact integer literals in eligible desktop GLSL scalar float declarations.
+    pub float_initializer_int_literals: bool,
 }
 
 impl TransformOptions {
     /// Names accepted by [`TransformOptions::set`].
-    pub const NAMES: [&'static str; 16] = [
+    pub const NAMES: [&'static str; 18] = [
         "merge_declarations",
         "remove_braces",
         "compound_assignment",
@@ -81,6 +102,8 @@ impl TransformOptions {
         "declaration_compound",
         "drop_else",
         "inline_global_constants",
+        "constructor_splats",
+        "float_initializer_int_literals",
     ];
 
     /// Enable or disable one transformation by name.
@@ -102,12 +125,15 @@ impl TransformOptions {
             "declaration_compound" => &mut self.declaration_compound,
             "drop_else" => &mut self.drop_else,
             "inline_global_constants" => &mut self.inline_global_constants,
+            "constructor_splats" => &mut self.constructor_splats,
+            "float_initializer_int_literals" => &mut self.float_initializer_int_literals,
             _ => return Err(format!("unknown transformation `{name}` (known: {})", Self::NAMES.join(", "))),
         };
         *f = on;
         Ok(())
     }
 
+    /// Disable every AST rewrite. Renaming is configured separately.
     pub const NONE: TransformOptions = TransformOptions {
         merge_declarations: false,
         remove_braces: false,
@@ -125,8 +151,11 @@ impl TransformOptions {
         declaration_compound: false,
         drop_else: false,
         inline_global_constants: false,
+        constructor_splats: false,
+        float_initializer_int_literals: false,
     };
 
+    /// Select the AST rewrites enabled by an obfuscation preset.
     pub fn for_profile(p: Profile) -> TransformOptions {
         match p {
             Profile::Conservative => TransformOptions::NONE,
@@ -150,6 +179,8 @@ impl TransformOptions {
                 declaration_compound: false,
                 drop_else: false,
                 inline_global_constants: false,
+                constructor_splats: true,
+                float_initializer_int_literals: true,
             },
             // `compound_assignment`: equivalent by the GLSL spec; glslang
             // emits its loads in a different order, so only the optimized
@@ -177,6 +208,8 @@ impl TransformOptions {
                 // control-flow graph glslang emits changes shape.
                 drop_else: false,
                 inline_global_constants: true,
+                constructor_splats: true,
+                float_initializer_int_literals: true,
             },
         }
     }
@@ -184,6 +217,7 @@ impl TransformOptions {
 
 /// What a pass may know about the file's place in its group.
 pub struct PassContext<'a> {
+    /// Minecraft version used by version-specific rewrites, if known.
     pub minecraft: Option<&'a McVersion>,
     /// The file's `#version` can be removed without changing any importing
     /// unit (see [`drop_include_version`]).
@@ -191,6 +225,7 @@ pub struct PassContext<'a> {
     /// File-scope names (functions, private constants/variables) that no
     /// live code of any unit containing the file references.
     pub dead: &'a std::collections::HashSet<String>,
+    /// Macro spellings visible in units that contain the file.
     pub macros: &'a std::collections::HashSet<String>,
     /// Global declarations of the units containing the file (for type inference).
     pub env: &'a crate::types::TypeEnv,
@@ -231,7 +266,7 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
     if t.merge_declarations {
         v.push(("merge_declarations", |s, _| merge_declarations(s)));
     }
-    // Second layer (see `is_layer2`), in this order.
+    // Second layer (see `guard_layer`), in this order.
     if t.inline_locals {
         v.push(("inline_locals", |s, c| crate::inline::inline_locals(s, c.env, c.macros, c.pinned, &mut Sites::all())));
     }
@@ -279,6 +314,12 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
             crate::simplify::swizzle_sets(s, &types, c.macros, "r", &mut Sites::all())
         }));
     }
+    if t.constructor_splats {
+        v.push(("constructor_splats", |s, c| crate::simplify::constructor_splats(s, c.macros, &mut Sites::all())));
+    }
+    if t.float_initializer_int_literals {
+        v.push(("float_initializer_int_literals", |s, c| float_initializer_sites(s, &mut Sites::all(), c)));
+    }
     v
 }
 
@@ -287,6 +328,15 @@ type SitePass = fn(&mut Shader, &mut Sites, &PassContext) -> usize;
 fn constructor_swizzles_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
     let types = crate::types::infer(s, c.env);
     crate::simplify::constructor_swizzles(s, &types, c.macros, sites)
+}
+
+fn float_initializer_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
+    // Desktop GLSL 1.20 introduced the implicit int-to-float conversion.
+    // An include's own version does not establish its compilation dialect.
+    if c.env.precision || matches!(s.kind, crate::SourceKind::Include) || !version_of(s).is_some_and(|v| v >= 120) {
+        return 0;
+    }
+    crate::simplify::float_initializer_int_literals(s, c.macros, sites)
 }
 
 /// Passes that can be applied one rewrite site at a time.
@@ -304,6 +354,8 @@ fn site_pass(name: &str) -> Option<SitePass> {
         "drop_else" => Some(|s, sites, c| crate::simplify::drop_else(s, c.macros, sites)),
         "inline_global_constants" => Some(|s, sites, c| crate::inline::inline_global_constants(s, c.env, c.macros, c.pinned, c.private, c.preserve, sites)),
         "cleanup_declarations" => Some(|s, sites, _| merge_declarations_sites(s, sites)),
+        "constructor_splats" => Some(|s, sites, c| crate::simplify::constructor_splats(s, c.macros, sites)),
+        "float_initializer_int_literals" => Some(float_initializer_sites),
         _ => None,
     }
 }
@@ -357,7 +409,7 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         let ctx = PassContext { minecraft: mc.as_ref(), version_removable: removable[f], dead: &dead[f], macros: &macros[f], env: &envs[f], pinned: &pinned[f], private: &private[f], preserve: &preserve };
         let mut base = measure(&file.shader);
         let mut rejected = Vec::new();
-        for (name, pass) in ps.iter().filter(|(n, _)| !is_layer2(n)) {
+        for (name, pass) in ps.iter().filter(|(n, _)| guard_layer(n) == 1) {
             let mut cand = file.shader.clone();
             let n = pass(&mut cand, &ctx);
             if n == 0 {
@@ -378,26 +430,27 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         // shrink the final output.
         let mut fbase = measure_final(&file.shader);
         retry_sites(file, &ctx, rejected, &mut fbase, &measure_final, &mut stats.files[f]);
-        // Second layer: the type-directed passes, each guarded against the
-        // complete printer on top of the first layer's result, so they can
-        // never make a file larger than the first layer alone.
-        let mut rejected = Vec::new();
-        for (name, pass) in ps.iter().filter(|(n, _)| is_layer2(n)) {
-            let mut cand = file.shader.clone();
-            let n = pass(&mut cand, &ctx);
-            if n == 0 {
-                continue;
+        // Complete earlier layers, including the per-site retries, before
+        // measuring a later layer against their accepted output.
+        for layer in [2, 3, 4] {
+            let mut rejected = Vec::new();
+            for (name, pass) in ps.iter().filter(|(n, _)| guard_layer(n) == layer) {
+                let mut cand = file.shader.clone();
+                let n = pass(&mut cand, &ctx);
+                if n == 0 {
+                    continue;
+                }
+                let c = measure_final(&cand);
+                if c.0 <= fbase.0 && c.1 <= fbase.1 && c != fbase {
+                    file.shader = cand;
+                    fbase = c;
+                    stats.files[f].transforms.push((name, n));
+                } else {
+                    rejected.push(*name);
+                }
             }
-            let c = measure_final(&cand);
-            if c.0 <= fbase.0 && c.1 <= fbase.1 && c != fbase {
-                file.shader = cand;
-                fbase = c;
-                stats.files[f].transforms.push((name, n));
-            } else {
-                rejected.push(*name);
-            }
+            retry_sites(file, &ctx, rejected, &mut fbase, &measure_final, &mut stats.files[f]);
         }
-        retry_sites(file, &ctx, rejected, &mut fbase, &measure_final, &mut stats.files[f]);
     }
 }
 
@@ -436,10 +489,16 @@ fn private_per_file(group: &ShaderGroup) -> Vec<std::collections::HashSet<String
         .collect()
 }
 
-/// Passes of the second guard layer (see [`run_group`]).
-fn is_layer2(name: &str) -> bool {
-    matches!(name, "fold_constants" | "constructor_swizzles" | "constructor_int_literals" | "inline_locals" | "return_ternary"
-        | "cleanup_braces" | "cleanup_declarations" | "declaration_compound" | "drop_else" | "inline_global_constants" | "swizzle_sets" | "swizzle_sets_rgba" | "reuse_locals")
+/// Guard layer of each pass (see [`run_group`]).
+fn guard_layer(name: &str) -> u8 {
+    match name {
+        "float_initializer_int_literals" => 4,
+        "constructor_splats" => 3,
+        "fold_constants" | "constructor_swizzles" | "constructor_int_literals" | "inline_locals" | "return_ternary"
+        | "cleanup_braces" | "cleanup_declarations" | "declaration_compound" | "drop_else" | "inline_global_constants"
+        | "swizzle_sets" | "swizzle_sets_rgba" => 2,
+        _ => 1,
+    }
 }
 
 /// Apply the sites of rejected passes one at a time, keeping each that does
@@ -802,7 +861,10 @@ fn removable_versions(group: &ShaderGroup) -> Vec<bool> {
         .collect()
 }
 
-/// Remove the top-level `#version` directive (see [`removable_versions`]).
+/// Remove top-level `#version` directives from an include.
+///
+/// Call this only when every importing stage already declares at least the
+/// include's version and the Minecraft loader combines version directives.
 pub fn drop_include_version(shader: &mut Shader) -> usize {
     let before = shader.items.len();
     shader.items.retain(|it| !matches!(it, ExternalItem::Directive(Directive { kind: DirectiveKind::Version { .. }, .. })));
@@ -1111,15 +1173,19 @@ fn flatten_list(stmts: &mut Vec<Stmt>, sel: &mut Sites, macros: &std::collection
 /// Selects which rewrite sites of a pass are applied: all, or only the
 /// `only`-th site in traversal order (used for per-site size guarding).
 pub struct Sites {
+    /// Zero-based index of the selected site, or `None` to apply every site.
     pub only: Option<usize>,
     next: usize,
+    /// Number of sites selected so far.
     pub applied: usize,
 }
 
 impl Sites {
+    /// Select every site in traversal order.
     pub fn all() -> Sites {
         Sites { only: None, next: 0, applied: 0 }
     }
+    /// Select one site by its zero-based position in traversal order.
     pub fn one(i: usize) -> Sites {
         Sites { only: Some(i), next: 0, applied: 0 }
     }
@@ -1138,6 +1204,7 @@ pub fn remove_braces(shader: &mut Shader) -> usize {
     remove_braces_sites(shader, &mut Sites::all())
 }
 
+/// Apply [`remove_braces`] only at sites selected by `sel`.
 pub fn remove_braces_sites(shader: &mut Shader, sel: &mut Sites) -> usize {
     remove_braces_checked(shader, sel, &macro_names(shader))
 }
@@ -1272,6 +1339,7 @@ pub fn merge_declarations(shader: &mut Shader) -> usize {
     merge_declarations_sites(shader, &mut Sites::all())
 }
 
+/// Apply [`merge_declarations`] only at sites selected by `sel`.
 pub fn merge_declarations_sites(shader: &mut Shader, sel: &mut Sites) -> usize {
     struct V<'a>(&'a mut Sites);
     impl VisitMut for V<'_> {
@@ -1323,6 +1391,37 @@ mod tests {
         let mut s = parse(src, &ParseOptions::default()).unwrap();
         f(&mut s);
         print(&s, PrintStyle::Minified)
+    }
+
+    #[test]
+    fn integral_float_initializers_require_desktop_glsl() {
+        let rewrite = |src: &str, path: &str| {
+            let mut shader = parse(src, &ParseOptions::for_path(path)).unwrap();
+            let env = crate::types::TypeEnv::for_shader(&shader);
+            let macros = macro_names(&shader);
+            let empty = Default::default();
+            let ctx = PassContext {
+                minecraft: None, version_removable: false, dead: &empty, macros: &macros,
+                env: &env, pinned: &empty, private: &empty, preserve: &empty,
+            };
+            float_initializer_sites(&mut shader, &mut Sites::all(), &ctx);
+            print(&shader, PrintStyle::Minified)
+        };
+        let declarations = "const float g=2.;void main(){float x=-2.,y=-0.,z=16777217.,w=2.+g;}";
+        assert_eq!(
+            rewrite(&format!("#version 120\n{declarations}"), "shader.vert"),
+            "#version 120\nconst float g=2;void main(){float x=-2,y=-0.,z=16777217.,w=2.+g;}"
+        );
+        for (version, path) in [
+            ("", "shader.vert"),
+            ("#version 110\n", "shader.vert"),
+            ("#version 300 es\n", "shader.vert"),
+            ("#version 330\nprecision mediump float;\n", "shader.vert"),
+            ("#version 330\n", "shader.glsl"),
+        ] {
+            let source = format!("{version}{declarations}");
+            assert_eq!(rewrite(&source, path), print(&parse(&source, &ParseOptions::for_path(path)).unwrap(), PrintStyle::Minified));
+        }
     }
 
     #[test]

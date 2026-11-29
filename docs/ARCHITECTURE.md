@@ -26,7 +26,7 @@ crates/mcglsl/             library (no required runtime deps except `stacker`)
   src/group.rs             ShaderGroup: related files, translation units (import closure), stage pairings
   src/symbols.rs           per-file scope analysis and symbol resolution
   src/obfuscate.rs         identities, preservation rules, name allocation, renaming, canonical check
-  src/transform.rs         size-reducing AST transformations + per-file size guard (two layers)
+  src/transform.rs         size-reducing AST transformations + per-file size guard
   src/types.rs             conservative type inference (internal analysis, all preprocessor variants)
   src/simplify.rs          type-directed rewrites: constructors, swizzles, exact folding, return/else, compound decls
   src/inline.rs            inlining of single-use locals and literal-valued locals
@@ -361,8 +361,9 @@ pretty, minified and all three obfuscation profiles separately from parsing
 and glslang compilation. The report correlates validation with glslang
 where the compiler harness checks the same define variant. Standalone
 includes and unreferenced stages have no pipeline verdict. The negative
-fixtures in `tests/glsl/semantic_invalid` parse in both feature configurations
-and are cross-checked with glslangValidator when present. glslang 16.6.0
+fixtures in `tests/glsl/semantic-invalid` parse in both feature configurations.
+The compilation-context fixtures are cross-checked with glslangValidator
+when present. glslang 16.6.0
 accepts the GLSL 150 cross-stage interpolation mismatch that the validator
 reports under the older desktop rules. Mesa 26.3.1 rejected that fixture
 in a separate EGL/OpenGL link check.
@@ -540,7 +541,7 @@ an exact `f32`, so `vec3(1)` constructs the same value as `vec3(1.)`.
 
 Each is individually configurable (`TransformOptions`, CLI
 `--transforms +name,-name`, also accepted by `mcglsl corpus`) and runs per
-file behind a size guard. There are two guard layers:
+file behind a size guard. Guard layers run in this order:
 
 1. The syntactic passes below, each kept only if neither metric of the
    first printer layer grows and one shrinks; a rejected
@@ -554,6 +555,11 @@ file behind a size guard. There are two guard layers:
    complete printer on top of layer 1 and retried per site when rejected
    as a whole. Layer 2 therefore never makes a file larger than layer 1
    alone, which is what the previous baseline produced.
+3. `constructor_splats` starts from the completed previous layers, including
+   their per-site retries.
+4. `float_initializer_int_literals` starts from the result of layer 3.
+   Both new layers measure against the complete printer and retry individual
+   sites if the whole pass fails its size check.
 
 Measured on the corpus (raw / DEFLATE, each vs the same profile without it;
 all with zero per-file regressions):
@@ -570,6 +576,8 @@ all with zero per-file regressions):
 | `inline_locals` | A | −2630 / −1331 | `inline.rs`: a single-use local whose initializer has exactly the declared type, moved to its use in the same statement list when the use is evaluated exactly once (not in a loop, branch, `?:` arm, `&&`/`||` right operand, lvalue or out argument) and nothing in between writes or rebinds what the initializer reads; initializers calling user functions only to an adjacent use with otherwise "quiet" operands; literal-valued, never-written locals at every use; never for names used by any macro of the unit, doubles, qualified declarations; initializers reading `buffer`/`shared` memory or images do not cross barriers, image stores, atomics or writes to such names, derivative/implicit-LOD initializers do not cross user calls (possible `discard`); nothing where precision qualifiers matter (`TypeEnv::precision`) |
 | `inline_global_constants` | A | −556 / −240 | file-scope `const` with a literal initializer of exactly its type, declared once at the top level, mentioned by no other file of any unit containing the file and by no directive token: every resolved use becomes the literal. A `const` is never part of a program interface, so this also applies to names on the external list (e.g. `Saturation`, a uniform in 1.21.4 and a `const` from 1.21.5); `--preserve` names are kept |
 | `constructor_int_literals` `vec3(1.)`→`vec3(1)` | B, A | −1398 / −618 (B: −1243 / −572) | float-based constructors, integer values ≤ 2^24 (exact int→float conversion), not `-0.`; byte-identical SPIR-V |
+| `constructor_splats` `vec4(1,1,1,1)`→`vec4(1)` | B, A | B: −288 / −92; A: −288 / −79 | Built-in, non-array vectors with identical scalar literals, including their type and sign. A single scalar fills every lane (GLSL §5.4.2). Skips macro arguments and macro-defined constructor names. |
+| `float_initializer_int_literals` `float b=2.;`→`float b=2;` | B, A | B: −7 / −1; A: 0 / 0 | An explicit desktop GLSL ≥120 stage version and a scalar `float` declaration establish the conversion. Only exact integers in the range ±2²⁴, excluding negative zero. Skips includes, precision-sensitive environments, qualifiers other than `const`, and macro-defined declaration names or types. |
 | `swizzle_sets` `.rgb`→`.xyz` (or `.xyz`→`.rgb`) | B, A | −2 / −95 (B: 0 / −100) | only on bases typed as vectors, never producing a macro name; byte-identical SPIR-V |
 | `constructor_swizzles` | A | −93 / −58 | `vec4(a.x,a.y,..)`→`vec4(a.xy,..)` for pure bases, identity swizzles, `T(e)`→`e` when `e` has type `T`, last-argument truncation without conversion |
 | `fold_constants` | A | −73 / −27 | bit-exact `f32` folds (`fold_float`: exact result, normal, power-of-two divisors) and overflow-free non-negative `int` folds; tested against Rust `f32` arithmetic bit for bit |
@@ -599,12 +607,62 @@ Rejected or not attempted:
 * Dropping parentheses in macro bodies, reordering declarations (can change
   implicit locations).
 
+### Corpus output inspection
+
+The cloud face-color arrays exposed repeated scalar lanes. For example, in
+26.3, `vec4(1.,1.,1.,1.)` became `vec4(1,1,1,1)` under literal shortening
+and now becomes `vec4(1)`. The archived Shader Minifier 26.2 expanded
+cloud stage also used scalar splats for repeated triples and quadruples.
+That stage measured 1,328 / 547 bytes against MC-GLSL Aggressive's previous
+1,359 / 582; it also inlines an imported fog helper. On the matched
+26.2 `rotscale` vertex stage, Shader Minifier already emitted `vec2(2)`
+and `vec2(-1)`, with a whole-stage size of 440 / 259 versus the earlier
+MC-GLSL Aggressive size of 427 / 259. That benchmark measures expanded
+stages, while the corpus table measures individual resource files.
+glslx rejected the desktop GLSL inputs in that benchmark.
+[Benchmark](../reports/bench-typed/summary.md)
+
+The outline blur fragment shader exposed
+`float b=2.;`, whose declaration supplies the same exact conversion as a
+constructor. The shortest-looking forms were measured after earlier
+rewrites, since changing text can raise DEFLATE size even when it removes
+raw bytes. `obf-experiment` also measured an explicit Conservative splat
+opt-in at −300 raw and −90 DEFLATE bytes across 21 files. The default
+Conservative profile retains its renaming-only contract.
+
+Other candidates from the largest stages and shared includes:
+
+- `light.glsl` emits `#define g (0.6)`. Removing the separator would make
+  the macro function-like. Rewriting replacement-list numbers also changes
+  directive tokens and had per-file DEFLATE regressions in the earlier
+  literal experiment.
+- `matrix.glsl` preserves a local parameter named `radians` because the
+  preservation check reserves built-ins by spelling. A future improvement
+  needs to distinguish resolved local bindings from built-in calls and
+  preprocessing uses. Extracting repeated trigonometric calls could change
+  driver code generation and had no equivalence measurement in this round.
+- `globals.glsl` already merges adjacent `int` members. The uniform-block
+  order and member names are observable through layout and reflection.
+  In `entity.fsh`, branches choose between `layout(location=2)` inputs and
+  also introduce a separate location 3. Merging across those branches could
+  change locations or declarations seen by a compilation variant.
+- `fog.glsl` still emits `else if` after an early return. The existing
+  `drop_else` and `return_ternary` options change the compiled control-flow
+  graph. They remain opt-in because the comparison cannot confirm the
+  resulting graph.
+- Text-frequency name ordering in the Balanced allocator experiment saved
+  13 raw and 642 DEFLATE bytes, with raw growth in 20 files and DEFLATE
+  growth in 25. First-occurrence ordering grew by 106 raw bytes, saved
+  83 DEFLATE bytes, and regressed 113 files on DEFLATE. The experiment uses
+  its own matching input contexts for the base and alternative options.
+  Both alternatives were rejected.
+
 ### Profiles
 
 | Profile | Renames | Transformations |
 |---|---|---|
 | Conservative | locals, parameters, and globals/functions/macros that no shared include declares or references | none (lossless minification + renaming) |
-| Balanced (default) | + symbols shared through includes (coordinated in every importer), struct members | namespace, include `#version`, declaration merging, braces, prototype parameter names, integer constructor literals, swizzle sets |
+| Balanced (default) | + symbols shared through includes (coordinated in every importer), struct members | namespace, include `#version`, declaration merging, braces, prototype parameter names, integer constructor literals, swizzle sets, vector splats, exact integral float initializers |
 | Aggressive | + cross-stage varyings of linked pairs | + compound assignment, dead-code removal, local and file-private constant inlining, constructor/swizzle shortening, exact folding, compound declarations |
 
 ### Verification (corpus harness)
@@ -665,8 +723,9 @@ scratch directory):
   `2us`, `1.0hf`), `[[unroll]]` attributes, `spirv_instruction(...)`
   intrinsics, descriptor-heap syntax; plus a few tests that rely on macro
   expansion.
-* A Shader Minifier output comparison was not run (no .NET runtime in this
-  environment).
+* The subsequent cross-tool benchmark includes Shader Minifier and glslx.
+  Its eligible pair counts and expanded-stage sizes are in the
+  [typed benchmark report](../reports/bench-typed/summary.md).
 
 ### Adversarial printer and obfuscator review
 
@@ -729,61 +788,6 @@ reproductions, fixes and regression tests, is in
 
 ## Known limitations
 
-* Directives inside a declaration/statement/expression (e.g. an `#ifdef`
-  around one operand) are rejected with `unsupported/directive-in-construct`.
-  Conditional branches that only make sense together (one opening a brace,
-  another closing it) degrade to raw branches and usually fail later.
-* The source-preserving parser keeps macros unexpanded. Code that only parses after expansion (e.g. a
-  macro that expands to `{` or to half a declaration) is rejected.
-* Comments are dropped. A comment containing `#moj_import`/`#include` text
-  triggers a `minecraft/directive-in-comment` warning because Minecraft's
-  textual expander may act on it.
-* Include names can be observable in source-location macros. Structural passes
-  including namespace elision are skipped for affected units. The standalone
-  printer needs the include environment from its caller when an external
-  macro supplies a line or filename.
-* The compiler check is glslang, not the actual GL driver; 26.2's Vulkan path
-  and 26.3's SPIRV-Cross OpenGL path are approximated (desktop GLSL for
-  ≤26.2, Vulkan 1.2 for 26.3). Runtime behaviour must be confirmed in-game
-  (separate harness under `tools/mc-runtime/`).
-* `glslang` does not implement `subroutine`; such shaders are parse/print
-  tested only.
-* Vulkan/vendor extension syntax listed above is not supported. Unknown
-  identifiers used as qualifiers (extension qualifiers such as
-  `nonuniformEXT`, or macros expanding to qualifiers) are accepted when
-  followed by a qualifier, `layout`, a built-in type, or `NAME {`.
-* A leading UTF-8 BOM is accepted with a warning and not printed.
-
-### Obfuscation limitations
-
-* Obfuscated packs must be used as complete sets. Balanced and Aggressive
-  rename symbols of shared includes (consistently in every importer of the
-  group) and Aggressive renames varyings and removes unused include
-  functions; another pack that overrides one stage but imports our includes
-  by the old names would break. Conservative keeps every include's API.
-* Varying renaming relies on the stage pairings in `data/minecraft/<v>.json`
-  and the bytecode evidence above; it has been compiled, linked and compared
-  with glslang for every context. The title-screen and world coverage from
-  prior client runs is recorded in `reports/runtime/summary.md`.
-* Types come from `types.rs`, a conservative inference: anything that may
-  depend on a preprocessing variant, a macro, an unknown declaration or an
-  unmodelled built-in is unknown and its site is skipped. Struct members are
-  still renamed by spelling across the group.
-* `pass_semantic` contexts (inlining moves pure instructions) are checked
-  with this repository's own semantic SPIR-V rendering, not by an external
-  tool; see its controls above. Runtime performance is argued (same
-  instructions, once, in the same block structure), not measured.
-* Any name used in a macro body, condition or raw branch keeps one spelling
-  in the whole unit (function-like macros are handled but pin their body
-  names conservatively). Units with unresolved or macro-form imports or token
-  pasting keep all names.
-* Files using `__LINE__` get renaming but no structural transformations.
-* Compiler checks are glslang (desktop GLSL ≤26.2, Vulkan 1.2 for 26.3; the
-  SPIR-V comparison raises `#version 150` to 330); real drivers and rendering
-  are checked only by the runtime harness.
-* No output comparison with Shader Minifier (no .NET runtime in this
-  environment) or glslx has been run. When comparing, note that their
-  default modes also rewrite expressions (an optimizer, not a lossless
-  minifier); the fair counterparts are minified (lossless) and
-  Conservative/Balanced (renaming), Aggressive only partly.
-
+See [Known limitations](LIMITATIONS.md) for unsupported syntax,
+conservative transformations, validation coverage, and the scope of the
+compiler, client, and GPU checks.

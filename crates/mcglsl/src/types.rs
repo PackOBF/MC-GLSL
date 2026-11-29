@@ -41,10 +41,15 @@ use crate::Shader;
 /// Basic (component) type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Base {
+    /// GLSL `float`.
     Float,
+    /// GLSL `double`.
     Double,
+    /// GLSL signed `int`.
     Int,
+    /// GLSL unsigned `uint`.
     Uint,
+    /// GLSL `bool`.
     Bool,
 }
 
@@ -53,24 +58,36 @@ pub enum Base {
 pub enum Ty {
     /// Not known, or not the same in every preprocessing variant.
     Unknown,
+    /// A function result with no value.
     Void,
     /// Scalar (`cols == rows == 1`), vector (`cols == 1`, `rows` = size) or
     /// matrix (`cols` columns of `rows` components).
-    Num { base: Base, cols: u8, rows: u8 },
+    Num {
+        /// Scalar type of each component.
+        base: Base,
+        /// Number of columns. Scalars and vectors have one column.
+        cols: u8,
+        /// Number of components per column.
+        rows: u8,
+    },
     /// User struct (by spelling) or interface block (`"{block}Name"`).
     Struct(String),
+    /// Array element type and its length, if known.
     Array(Box<Ty>, Option<u32>),
     /// Samplers, images and other opaque built-in types.
     Opaque(String),
 }
 
 impl Ty {
+    /// Construct a scalar of the given component type.
     pub const fn scalar(base: Base) -> Ty {
         Ty::Num { base, cols: 1, rows: 1 }
     }
+    /// Construct a vector with `n` components of the given type.
     pub const fn vector(base: Base, n: u8) -> Ty {
         Ty::Num { base, cols: 1, rows: n }
     }
+    /// Whether the type and, for arrays, the element type are known.
     pub fn is_known(&self) -> bool {
         match self {
             Ty::Unknown => false,
@@ -78,12 +95,14 @@ impl Ty {
             _ => true,
         }
     }
+    /// Component type of a scalar, vector, or matrix.
     pub fn base(&self) -> Option<Base> {
         match self {
             Ty::Num { base, .. } => Some(*base),
             _ => None,
         }
     }
+    /// Whether the type has scalar shape.
     pub fn is_scalar(&self) -> bool {
         matches!(self, Ty::Num { cols: 1, rows: 1, .. })
     }
@@ -94,6 +113,7 @@ impl Ty {
             _ => None,
         }
     }
+    /// Whether the type has matrix shape.
     pub fn is_matrix(&self) -> bool {
         matches!(self, Ty::Num { cols, .. } if *cols > 1)
     }
@@ -235,6 +255,7 @@ pub struct Types {
 }
 
 impl Types {
+    /// Inferred type of an expression, or [`Ty::Unknown`] when unavailable.
     pub fn of(&self, e: &Expr) -> Ty {
         self.exprs.get(&e.id).cloned().unwrap_or(Ty::Unknown)
     }

@@ -15,6 +15,7 @@ use crate::diag::{LineIndex, Span};
 use crate::lexer::{can_join, RawDirective, Tok, Token};
 use crate::Shader;
 
+/// Formatting style for a parsed shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrintStyle {
     /// Readable, consistently indented GLSL (comments are not preserved).
@@ -39,7 +40,9 @@ pub enum LiteralSpelling {
 /// Printer options beyond the style (see [`print_with`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PrintOptions {
+    /// Formatting style.
     pub style: PrintStyle,
+    /// Policy for choosing numeric literal spellings.
     pub literals: LiteralSpelling,
     /// Space between `#moj_import`/`#include` and the header name. Default:
     /// pretty style only (Minecraft's import regex and C-style preprocessors
@@ -103,7 +106,7 @@ fn literal_layer(shader: &Shader, cost: &dyn Fn(&str) -> (u64, u64)) -> (String,
     }
 }
 
-/// [`print`] with explicit [`PrintOptions`].
+/// [`print()`] with explicit [`PrintOptions`].
 pub fn print_with(shader: &Shader, opts: &PrintOptions) -> String {
     let style = opts.style;
     let shortest = match opts.literals {

@@ -49,6 +49,7 @@ pub enum Profile {
 }
 
 impl Profile {
+    /// Lowercase profile name accepted by the CLI and by `FromStr`.
     pub fn as_str(self) -> &'static str {
         match self {
             Profile::Conservative => "conservative",
@@ -56,6 +57,7 @@ impl Profile {
             Profile::Aggressive => "aggressive",
         }
     }
+    /// Presets in order from Conservative to Aggressive.
     pub const ALL: [Profile; 3] = [Profile::Conservative, Profile::Balanced, Profile::Aggressive];
 }
 
@@ -101,8 +103,11 @@ pub enum Allocation {
     FirstOccurrence,
 }
 
+/// Renaming settings, AST rewrites, and the size metric for obfuscation.
 #[derive(Clone)]
 pub struct ObfuscateOptions {
+    /// Preset used to initialize these settings. Use [`Self::for_profile`] to
+    /// construct all settings for a preset.
     pub profile: Profile,
     /// Names that must never be renamed (in addition to the built-in rules).
     pub preserve: Vec<String>,
@@ -126,8 +131,11 @@ pub struct ObfuscateOptions {
     /// Minecraft's data lists outputs as interface names, although no
     /// version looks them up by name (see `docs/ARCHITECTURE.md`).
     pub rename_fragment_outputs: bool,
+    /// Order of candidate spellings in the short-name pool.
     pub name_order: NameOrder,
+    /// Order of symbol identities when assigning short names.
     pub allocation: Allocation,
+    /// Enabled AST rewrites.
     pub transforms: crate::transform::TransformOptions,
     /// Size metric for per-file acceptance of transformations and literal
     /// spelling. `None`: raw size only.
@@ -161,6 +169,7 @@ impl Default for ObfuscateOptions {
 }
 
 impl ObfuscateOptions {
+    /// Construct the default renaming and transformation settings for a preset.
     pub fn for_profile(profile: Profile) -> ObfuscateOptions {
         let balanced = profile != Profile::Conservative;
         let aggressive = profile == Profile::Aggressive;
@@ -234,6 +243,7 @@ pub enum PreserveReason {
 }
 
 impl PreserveReason {
+    /// Label used in rename maps and preservation statistics.
     pub fn as_str(self) -> &'static str {
         use PreserveReason::*;
         match self {
@@ -256,9 +266,11 @@ impl PreserveReason {
 pub struct RenameEntry {
     /// `local`, `parameter`, `global`, `function`, `macro`, `varying`, `field`, ...
     pub kind: &'static str,
+    /// Original spelling.
     pub old: String,
     /// `None` if preserved.
     pub new: Option<String>,
+    /// Reason the original spelling was kept, if applicable.
     pub preserved: Option<PreserveReason>,
     /// Files (resource ids) where it occurs.
     pub files: Vec<String>,
@@ -273,8 +285,9 @@ pub struct FileStats {
     pub renamed_occurrences: usize,
     /// Distinct identities renamed that occur in this file.
     pub renamed_identities: usize,
-    /// Transformations applied (name, count) and those rejected by the size guard.
+    /// Applied transformation names and rewrite counts.
     pub transforms: Vec<(&'static str, usize)>,
+    /// Transformations rejected at every attempted site by the size guard.
     pub rejected_transforms: Vec<&'static str>,
     /// Literal spelling chosen by the size guard (`shortest`/`original`).
     pub literals: &'static str,
@@ -287,12 +300,15 @@ pub struct ObfuscationStats {
     pub renamed_identifiers: usize,
     /// Identifier occurrences renamed.
     pub renamed_occurrences: usize,
+    /// Counts of preserved identities by [`PreserveReason::as_str`] label.
     pub preserved: BTreeMap<&'static str, usize>,
+    /// Per-file statistics in [`ShaderGroup::files`] order.
     pub files: Vec<FileStats>,
     /// Symbol map (renamed and preserved identities).
     pub map: Vec<RenameEntry>,
     /// (old name, new name) pairs, for debugging.
     pub rename_map: Vec<(String, String)>,
+    /// Warnings about incomplete context or other limits on obfuscation.
     pub warnings: Vec<Diagnostic>,
 }
 

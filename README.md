@@ -6,7 +6,7 @@ Parsing checks syntax and retains imports and conditional branches. Pretty print
 
 ## Build and test
 
-Use Rust 1.88 or later with the checked-in lockfile. The workspace manifests declare Rust 1.80, and the locked `psm` and `ar_archive_writer` releases require Rust 1.88. The default CLI build also needs a C toolchain for bundled libdeflate. Parsing, printing, obfuscating, and optional validation run without Minecraft, Python, a GLSL compiler, or a GPU.
+Use Rust 1.88 or later. The workspace minimum matches the requirement of the locked `psm` and `ar_archive_writer` releases. The default CLI build also needs a C toolchain for bundled libdeflate. Parsing, printing, obfuscating, and optional validation run without Minecraft, Python, a GLSL compiler, or a GPU.
 
 ```sh
 cargo build --locked --release -p mcglsl-cli

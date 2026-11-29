@@ -13,14 +13,16 @@ use crate::ast::{DirectiveKind, ImportKind};
 use crate::resolve::{resolve_id, ImportRequest, ImportStyle};
 use crate::{McVersion, Shader, ShaderStage, SourceKind};
 
-/// One file of a group. `id` is its resource id, e.g.
-/// `minecraft:shaders/core/entity.vsh`.
+/// One parsed source file in a shader group.
 #[derive(Clone, Debug)]
 pub struct GroupFile {
+    /// Resource identifier, such as `minecraft:shaders/core/entity.vsh`.
     pub id: String,
+    /// Parsed stage or include.
     pub shader: Shader,
 }
 
+/// A root shader and the transitive closure of its imports.
 #[derive(Clone, Debug)]
 pub struct Unit {
     /// Index of the root file.
@@ -33,15 +35,20 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Whether the group found the root and all its imports without recorded problems.
     pub fn complete(&self) -> bool {
         self.problems.is_empty()
     }
 }
 
+/// Related shader sources with import and stage-link information for obfuscation.
 #[derive(Clone, Debug)]
 pub struct ShaderGroup {
+    /// Source files in input order. Unit and stage-pair indices refer to this list.
     pub files: Vec<GroupFile>,
+    /// Minecraft version used to select import and transformation rules, if known.
     pub minecraft: Option<McVersion>,
+    /// Translation units computed from the files and their imports.
     pub units: Vec<Unit>,
     /// `(vertex file, fragment file)` pairs linked by some program
     /// (needed only to coordinate cross-stage renaming).
@@ -208,6 +215,7 @@ impl ShaderGroup {
         visible
     }
 
+    /// Find a file by its resource identifier.
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.files.iter().position(|f| f.id == id)
     }

@@ -27,18 +27,20 @@ row in either metric.
 | 13 | `swizzle_sets` (B, A), `declaration_compound` (A); `return_ternary`, `drop_else` implemented but opt-in | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 328126 / 198514 | 0 | — |
 | 14 | `inline_global_constants` (A): file-private literal `const`s | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 | `corpus-typed-v1.json` |
 | 15 | type-pass review fixes (`docs/REVIEW.md` items 12–18; stricter `spirv_sem`) | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 (output byte-identical) | `corpus-typed-review.json` |
+| 16 | `constructor_splats` (B, A) | 486194 / 239497 | 435054 / 228974 | 389317 / 215729 | 327282 / 198193 | 0 | `corpus-r3-1.json` |
+| 17 | `float_initializer_int_literals` (B, A, savings in B) | 486194 / 239497 | 435054 / 228974 | 389310 / 215728 | 327282 / 198193 | 0 | `corpus-r3-2.json` |
 
-Current savings (row 14):
+Current savings (row 17):
 
 | Output | Raw | vs original | vs minified | DEFLATE | vs original | vs minified |
 |---|---|---|---|---|---|---|
 | minified | 486194 | −16.8% | — | 239497 | −11.2% | — |
 | Conservative | 435054 | −25.6% | −10.5% | 228974 | −15.1% | −4.4% |
-| Balanced | 389605 | −33.3% | −19.9% | 215821 | −20.0% | −9.9% |
-| Aggressive | 327570 | −44.0% | −32.6% | 198272 | −26.5% | −17.2% |
+| Balanced | 389310 | −33.4% | −19.9% | 215728 | −20.0% | −9.9% |
+| Aggressive | 327282 | −44.0% | −32.7% | 198193 | −26.5% | −17.2% |
 
 Rows 11–14 against row 10 (`mcglsl report-diff
-reports/baseline/corpus-post-review.json reports/corpus.json`): Balanced
+reports/baseline/corpus-post-review.json reports/baseline/corpus-typed-v1.json`): Balanced
 −1254 / −707, Aggressive −5271 / −2718, no file larger in either metric for
 any output. Per-pass contributions (ablations with `obf-experiment`, each vs
 the full profile) are in `docs/ARCHITECTURE.md` ("Transformations"). The
@@ -84,3 +86,31 @@ pretty, minified and all three profiles, in raw and DEFLATE bytes. The
 correctness fixes, including review item 11 (compound assignment whose right
 operand writes the destination), affect only constructs that do not occur in
 the vanilla corpus.
+
+## Generated output inspection
+
+Vector splats saved 288 raw bytes in each of Balanced and Aggressive. They
+saved 92 DEFLATE bytes in Balanced and 79 in Aggressive. For example, the
+26.3 cloud vertex shader now emits `vec4(1)` for the white face color. The
+scalar float initializer pass saved a further 7 raw bytes and 1 DEFLATE byte
+in Balanced. Six outline blur shaders and the 26.3 terrain vertex shader
+used integer spellings in float declarations. Aggressive already inlines
+many of these declarations. The guard accepted zero additional changes
+there.
+
+Compared with `corpus-typed-review.json`, Balanced changed 28 files and
+saved 295 raw and 93 DEFLATE bytes. Aggressive changed 21 files and saved
+288 raw and 79 DEFLATE bytes. Every file retained or reduced both sizes.
+Pretty, minified, and Conservative output stayed byte-identical.
+Both steps passed the 1,243-context compiler check, including 917
+Aggressive contexts compared with `spirv_sem`.
+
+The GPU harness rerun on an NVIDIA GeForce RTX 4070 (driver 620.73.04)
+reported 1,024 bit-identical Aggressive OpenGL contexts and zero confirmed
+timing regressions. Balanced, Conservative and minified had the same
+counts. The GPU test covers the OpenGL fixtures; the 26.2 Vulkan and
+26.3 backends require their own in-game coverage.
+
+In-game reruns should use the changed Balanced packs for 1.21.1, 1.21.6,
+1.21.7, 1.21.9, 1.21.11, 26.1, 26.2 and 26.3, and the changed Aggressive
+packs for the same versions except 1.21.1.

@@ -127,28 +127,27 @@ fn int_expr(v: u32, like: &Expr) -> Expr {
     }
 }
 
-/// Rewrite one constructor argument; returns true if changed.
-fn int_literal_arg(a: &mut Expr) -> bool {
-    if a.macro_argument || a.grouping > 0 {
-        return false;
+/// Replace an exact float literal when the surrounding context supplies the conversion.
+fn rewrite_int_literal(value: &mut Expr, sites: &mut crate::transform::Sites) {
+    if value.macro_argument || value.grouping > 0 {
+        return;
     }
-    match &mut a.kind {
-        ExprKind::Float(f) if !f.double => {
-            let Some(v) = f.value.as_ref().and_then(small_integer) else { return false };
-            *a = int_expr(v, a);
-            true
-        }
-        ExprKind::Unary(UnaryOp::Minus, x) if !x.macro_argument && x.grouping == 0 => match &x.kind {
-            ExprKind::Float(f) if !f.double => match f.value.as_ref().and_then(small_integer) {
-                Some(v) if v != 0 => {
-                    **x = int_expr(v, x);
-                    true
+    let exact_integer = |kind: &ExprKind| match kind {
+        ExprKind::Float(f) if !f.double => f.value.as_ref().and_then(small_integer),
+        _ => None,
+    };
+    if let ExprKind::Unary(UnaryOp::Minus, operand) = &mut value.kind {
+        if !operand.macro_argument && operand.grouping == 0 {
+            if let Some(integer) = exact_integer(&operand.kind).filter(|&integer| integer != 0) {
+                if sites.take() {
+                    **operand = int_expr(integer, operand);
                 }
-                _ => false,
-            },
-            _ => false,
-        },
-        _ => false,
+            }
+        }
+    } else if let Some(integer) = exact_integer(&value.kind) {
+        if sites.take() {
+            *value = int_expr(integer, value);
+        }
     }
 }
 
@@ -165,10 +164,7 @@ pub fn constructor_int_literals(shader: &mut Shader, macros: &HashSet<String>, s
                 let keyword_macro = matches!(callee, Callee::Type(t) if matches!(&t.kind, TypeKind::Builtin(k) if self.0.contains(k)));
                 if !keyword_macro && matches!(constructor_ty(callee), Some(Ty::Num { base: Base::Float, .. })) {
                     for a in args {
-                        let mut cand = a.clone();
-                        if int_literal_arg(&mut cand) && self.1.take() {
-                            *a = cand;
-                        }
+                        rewrite_int_literal(a, self.1);
                     }
                 }
             }
@@ -177,6 +173,109 @@ pub fn constructor_int_literals(shader: &mut Shader, macros: &HashSet<String>, s
     let mut v = V(macros, sel);
     walk_mut::items(&mut v, &mut shader.items);
     v.1.applied
+}
+
+/// Shorten exact integral literals in explicitly typed scalar float declarations.
+pub fn float_initializer_int_literals(
+    shader: &mut Shader,
+    macros: &HashSet<String>,
+    sites: &mut crate::transform::Sites,
+) -> usize {
+    struct Initializers<'a> {
+        macros: &'a HashSet<String>,
+        sites: &'a mut crate::transform::Sites,
+    }
+
+    impl VisitMut for Initializers<'_> {
+        fn visit_declaration(&mut self, declaration: &mut Declaration) {
+            walk_mut::declaration(self, declaration);
+            let DeclKind::Variables { ty, declarators } = &mut declaration.kind else {
+                return;
+            };
+            if ty.ty.array.is_some()
+                || !matches!(&ty.ty.kind, TypeKind::Builtin(k) if k == "float")
+                || ty.qualifiers.iter().any(|q| !matches!(q, Qualifier::Keyword(k) if k == "const"))
+            {
+                return;
+            }
+            for variable in declarators {
+                if variable.array.is_some() || self.macros.contains(&variable.name.name) {
+                    continue;
+                }
+                let Some(Initializer::Expr(value)) = &mut variable.init else {
+                    continue;
+                };
+                rewrite_int_literal(value, self.sites);
+            }
+        }
+    }
+
+    if macros.contains("float") || macros.contains("const") {
+        return 0;
+    }
+    let mut visitor = Initializers { macros, sites };
+    walk_mut::items(&mut visitor, &mut shader.items);
+    visitor.sites.applied
+}
+
+/// Use the scalar form of a vector constructor for identical literal lanes.
+pub fn constructor_splats(
+    shader: &mut Shader,
+    macros: &HashSet<String>,
+    sites: &mut crate::transform::Sites,
+) -> usize {
+    fn scalar_literal(expr: &Expr) -> bool {
+        if matches!(expr.kind, ExprKind::Bool(_)) {
+            return true;
+        }
+        let number = match &expr.kind {
+            ExprKind::Unary(UnaryOp::Minus, operand) => operand,
+            _ => expr,
+        };
+        match &number.kind {
+            ExprKind::Int(literal) => literal.value.is_some(),
+            ExprKind::Float(literal) => literal.value.is_some(),
+            _ => false,
+        }
+    }
+
+    struct Splat<'a> {
+        macros: &'a HashSet<String>,
+        sites: &'a mut crate::transform::Sites,
+    }
+
+    impl VisitMut for Splat<'_> {
+        fn visit_expr(&mut self, expr: &mut Expr) {
+            walk_mut::expr(self, expr);
+            let ExprKind::Call { callee: Callee::Type(ty), args } = &expr.kind else {
+                return;
+            };
+            let TypeKind::Builtin(keyword) = &ty.kind else {
+                return;
+            };
+            let Some(width @ 2..=4) = Ty::from_keyword(keyword).vector_size() else {
+                return;
+            };
+            if ty.array.is_some() || self.macros.contains(keyword) || args.len() != usize::from(width) {
+                return;
+            }
+            let first = &args[0];
+            // GLSL §5.4.2 replicates a single scalar across vector lanes.
+            // Match typed literals and keep their sign, including negative zero.
+            if scalar_literal(first)
+                && args[1..].iter().all(|arg| same(first, arg))
+                && macro_free(expr, self.macros)
+                && self.sites.take()
+            {
+                let ExprKind::Call { args, .. } = &mut expr.kind else { unreachable!() };
+                args.truncate(1);
+            }
+        }
+    }
+
+    let mut visitor = Splat { macros, sites };
+    walk_mut::items(&mut visitor, &mut shader.items);
+    visitor.sites.applied
 }
 
 // --- swizzles -------------------------------------------------------------------------
@@ -977,6 +1076,30 @@ mod tests {
         assert_eq!(ints("void f(){vec2 a=vec2(16777216.,1e3);}"), "void f(){vec2 a=vec2(16777216,1000);}");
         assert_eq!(ints("#define M(x) x\nvoid f(){vec2 a=M(vec2(1.));vec2 b=vec2(M(1.));}"),
                    "#define M(x) x\nvoid f(){vec2 a=M(vec2(1.));vec2 b=vec2(M(1.));}");
+    }
+
+    #[test]
+    fn repeated_literal_vector_lanes() {
+        let splat = |src: &str| {
+            run(src, |s| constructor_splats(s, &crate::transform::macro_names(s), &mut Sites::all()))
+        };
+        assert_eq!(
+            splat("vec4 a=vec4(1,1,1,1);vec2 b=vec2(-0.,-0.0);uvec2 c=uvec2(3u,3u);bvec2 d=bvec2(true,true);"),
+            "vec4 a=vec4(1);vec2 b=vec2(-0.);uvec2 c=uvec2(3u);bvec2 d=bvec2(true);"
+        );
+        let unchanged = [
+            "vec2 a=vec2(-0.,0.);",
+            "mat2 a=mat2(1.,1.,1.,1.);",
+            "float a[2]=float[](1.,1.);",
+            "vec2 a[2]=vec2[](vec2(1.),vec2(1.));",
+            "vec2 a=vec2(f(),f());",
+            "vec2 a=vec2(1.,1);",
+            "#define vec2(a,b) vec2(a+b,0.)\nvec2 a=vec2(1.,1.);",
+            "#define M(x) x\nvec2 a=M(vec2(1.,1.));",
+        ];
+        for source in unchanged {
+            assert_eq!(splat(source), print(&parse(source, &ParseOptions::default()).unwrap(), PrintStyle::Minified));
+        }
     }
 
     fn ret(src: &str) -> String {

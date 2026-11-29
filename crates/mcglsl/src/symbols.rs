@@ -38,13 +38,18 @@ pub enum Target {
     Global,
 }
 
+/// An identifier occurrence and its resolved symbol within the file.
 #[derive(Clone, Debug)]
 pub struct Occ {
+    /// AST identifier or preprocessor token ID.
     pub id: NodeId,
+    /// Original identifier spelling.
     pub name: String,
+    /// Local symbol index or global-scope name classification.
     pub target: Target,
     /// Occurrence is a directive token (macro body, `#if` condition).
     pub pp: bool,
+    /// Location of the occurrence in the original source.
     pub span: Span,
     /// Innermost local scope containing the occurrence (`None` at file scope
     /// and for directive tokens).
@@ -53,36 +58,51 @@ pub struct Occ {
     pub macro_body: Option<String>,
 }
 
+/// Kind of declaration that introduces a local symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalKind {
+    /// Block-scope variable.
     Variable,
+    /// Parameter of a function definition.
     Parameter,
     /// Parameter name of a function prototype (declaration without body).
     PrototypeParameter,
+    /// Struct type declared in a local scope.
     StructType,
+    /// Formal parameter of a function-like macro.
     MacroParameter,
 }
 
+/// A symbol declared in a local scope.
 #[derive(Clone, Debug)]
 pub struct Local {
+    /// Original declaration name.
     pub name: String,
+    /// Index of the declaring scope in [`FileSymbols::scope_parent`].
     pub scope: u32,
+    /// How the symbol was declared.
     pub kind: LocalKind,
+    /// Location of the declaration name in the original source.
     pub span: Span,
 }
 
 /// A field (struct member) occurrence: declaration or `.name` access.
 #[derive(Clone, Debug)]
 pub struct FieldOcc {
+    /// AST identifier ID.
     pub id: NodeId,
+    /// Original member or selector spelling.
     pub name: String,
     /// Index into [`FileSymbols::structs`] for member declarations.
     pub decl_struct: Option<u32>,
 }
 
+/// Names declared by a struct and its members.
 #[derive(Clone, Debug, Default)]
 pub struct StructInfo {
+    /// Declared type name, if the struct is named.
     pub name: Option<String>,
+    /// Member spellings in declaration order.
     pub members: Vec<String>,
     /// Declared as the type of an interface variable (anonymous struct with
     /// a storage qualifier).
@@ -94,15 +114,17 @@ pub struct StructInfo {
 pub struct GlobalInfo {
     /// Declared at file scope (variable, function, struct, block) or defined as a macro.
     pub declared: bool,
+    /// Declared as a function or function prototype.
     pub function: bool,
+    /// Introduced by a `#define` directive in the file.
     pub macro_defined: bool,
     /// Declared with a storage qualifier other than `const` (`uniform`, `in`,
     /// `out`, `buffer`, ...), as an interface block name/instance, as a
     /// subroutine, or used as the type of such a declaration.
     pub interface: bool,
-    /// Interface declarations that are plain `in`/`out` variables (not
-    /// blocks, no other storage qualifier): varying candidates.
+    /// Declared as a plain interface input, making it a candidate varying.
     pub varying_in: bool,
+    /// Declared as a plain interface output, making it a candidate varying.
     pub varying_out: bool,
     /// Any other interface reason (uniform, block, attribute, ...).
     pub interface_other: bool,
@@ -116,16 +138,22 @@ pub struct GlobalInfo {
     pub type_ref: bool,
 }
 
+/// Syntactic scope and identifier analysis of one parsed shader file.
 #[derive(Clone, Debug, Default)]
 pub struct FileSymbols {
+    /// Resolved local and global identifier occurrences.
     pub occs: Vec<Occ>,
+    /// Symbols declared in local scopes.
     pub locals: Vec<Local>,
     /// Parent of each scope (`None` for function / prototype / macro roots).
     pub scope_parent: Vec<Option<u32>>,
     /// Pairs that must be renamed together.
     pub unions: Vec<(u32, UnionWith)>,
+    /// Struct member declarations and field selectors.
     pub fields: Vec<FieldOcc>,
+    /// Struct declarations found in the file.
     pub structs: Vec<StructInfo>,
+    /// File-level declarations and references grouped by original spelling.
     pub globals: BTreeMap<String, GlobalInfo>,
     /// Interface block member names (never renamed).
     pub block_members: BTreeSet<String>,
@@ -142,9 +170,12 @@ pub struct FileSymbols {
     pub all_names: BTreeSet<String>,
 }
 
+/// A symbol that must share the same spelling as a local in every variant.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum UnionWith {
+    /// Another local, indexed into [`FileSymbols::locals`].
     Local(u32),
+    /// A global-scope symbol, identified by spelling.
     Global(String),
 }
 
