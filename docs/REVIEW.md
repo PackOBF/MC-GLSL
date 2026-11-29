@@ -107,3 +107,109 @@ pretty, minified, and each obfuscation profile, in raw and DEFLATE bytes.
 - `spv.specConstantOp.logical.comp` from glslang's test suite is
   inconclusive for optimized SPIR-V, because spirv-opt rejects the original
   module (`reports/review/README.md`).
+
+# Review of the type-directed passes and `spirv_sem` (pass 3, 2026-11-29)
+
+Scope: commit a165c74. That covers `types.rs`, `inline.rs` (`inline_locals`,
+`inline_global_constants`), `simplify.rs` (`constructor_int_literals`,
+`swizzle_sets`, `constructor_swizzles`, `fold_constants`,
+`declaration_compound`, opt-in `return_ternary` / `drop_else`) and the
+semantic SPIR-V comparison `crates/mcglsl-cli/src/spirv_sem.rs`. That
+comparison is the only equivalence evidence for 917 of the 1,243 Aggressive
+contexts. Every finding below was first reproduced by a failing test.
+
+## Findings
+
+| # | Sev. | Area | Minimal reproduction | Fix | Regression |
+|---|---|---|---|---|---|
+| 12 | High (checker) | `spirv_sem`: SSBO loads treated as read-only | glslang `-G` emits SPIR-V 1.0, where a `buffer` block is a `Uniform` variable whose struct is decorated `BufferBlock`. The checker treated every `Uniform` load as pure. So `float t=b.v[i];b.v[j]=2.;o=vec4(t);` compared **equal** to the order with the store first. `modf(x,b.v)` into an SSBO did the same. | A load is pure only if the pointer's *base variable* (through access chains) is `Input`, `UniformConstant`, `PushConstant`, or `Uniform` without `BufferBlock`. It must also not be `Volatile`, `Coherent` or `HelperInvocation`. | `spirv_sem::tests::buffer_block_loads_are_ordered`, probe `ssbo_reorder` |
+| 13 | High (checker) | `spirv_sem`: image reads not ordered against writes in a block | `imageLoad` before or after `imageStore` in the same block compared **equal**. Pinned instructions carried only their block index. | Pinned instructions (image reads and fetches, implicit-LOD sampling, derivatives) also carry the number of earlier effects in their block that can change them. That covers calls, image writes, atomics, barriers, demotion, stores outside `Function`/`Private`/`Output`, and unknown effects. | `image_reads_are_ordered_against_writes_and_calls`, probe `image_reorder` |
+| 14 | Medium (checker) | `spirv_sem`: dropped or unordered effects | An instruction without a result under a "pure" prefix (`OpSetMeshOutputsEXT`, `OpImage*`, `OpS*`) vanished from the rendering. `GLSL.std.450 Modf`/`Frexp` (pointer forms), extended instructions of other sets and `OpSubgroup*` were pure. Decorations on effect results (`RelaxedPrecision` on a load) were ignored. Past the depth limits, the rendering degraded to text built from raw ids, which could compare equal. | All of these are now effects, or are rendered. A rendering that exceeds a depth limit is an error: `render` returns `Err`, the corpus counts the context as unproven (`spirv_differs`), and `mcglsl spirv-sem` exits 2 (inconclusive). | `resultless_and_writing_instructions_are_effects`, `effect_result_decorations_count`, `depth_limit_is_inconclusive` |
+| 15 | High | `declaration_compound`: implicit conversion at the declaration | `float a=i;a+=j;` with `int i,j` became `float a=i+j;`. That is an `int` addition, which wraps and rounds differently from `float(i)+float(j)`. `float a=7;a/=2;` became `float a=7/2;`, i.e. 3 instead of 3.5. Only `T op B` was type-checked, not `A`. | The initializer must already have type `T`. A rewrite's own result counts as having type `T`, so chained `a*=B;a+=C;` still folds. | `simplify::tests::compound_assignment_into_declaration` |
+| 16 | High | `inline_locals`: memory synchronization and aliasing | `float t=s[0];barrier();…t` (`shared`), `vec4 t=imageLoad(img,p);imageStore(img,p,v);…t`, `float t=a.x;b.y=2.;…t` with two `buffer` blocks (which may alias), and `atomicAdd` on another buffer were all inlined past the write. Built-in calls were never hazards unless they wrote a named argument. | `TypeEnv::memory` lists the file-scope `buffer`/`shared` names of the environment. An initializer that reads one of them, or calls an `image*` built-in, may not move across barriers, `imageStore`, atomics, `EmitVertex`/`EndPrimitive`, interlocks, or a write to any such name. Global-reading initializers also do not cross barriers. Neither kind is quiet next to a moved user call. | `inline::tests::review_memory_synchronization_and_aliasing` |
+| 17 | High | `inline_locals`: derivatives across a possible `discard` | `float t=dFdx(v);d();…t`, where `d()` may `discard`, moved the derivative after the call. Derivatives after a non-uniform `discard` are undefined (GLSL 4.60 §6.4). The hazard only fired when the initializer read a global. | Initializers calling `dFd*`, `fwidth*`, `texture*`, `shadow*` or `interpolateAt*` are treated like global reads: no user call may come between. A `case`/`default` label in between is now also a hazard, because it is a jump target. | `review_derivatives_do_not_cross_calls` |
+| 18 | Medium | Precision (`inline_locals`, `inline_global_constants`, `declaration_compound`) | `float t=a*b;mediump float c=a;…t+c` with `mediump a,b`: `t` (highp) rounds the product. Inlined, `a*b+c` is evaluated entirely in mediump. glslang emits `RelaxedPrecision` for it, also for desktop GLSL compiled for Vulkan (`-V`, checked). An ES `const` has the default precision, which a literal does not. | `TypeEnv::precision` is set if any file of the environment has an ES `#version`, a `precision` statement, or a `lowp`/`mediump` token (macro bodies and inactive branches included). These three passes do nothing in that case. | `review_precision_qualifiers_block_inlining`, `compound_assignment_into_declaration` |
+
+Also fixed, at the orchestrator's request: `mcglsl <cmd> --help`/`-h` (and
+`mcglsl help <cmd>`) prints that command's usage and exits. Before,
+`mcglsl corpus --help` started a full corpus run. The regression test is
+`tests/review.rs::help_prints_usage_without_side_effects`.
+
+No vanilla file contains SSBOs, images, `shared`, barriers, precision
+qualifiers, or a `float` declaration initialized from an `int` that is
+followed by a compound assignment. So **the Balanced and Aggressive output of
+all 11 versions is byte-identical** to the output before the fixes (2,012
+files, `diff -r`), and the in-game results of 1643108 stay valid.
+
+## `spirv_sem` evidence after the fixes
+
+- **Corpus.** Before: 917 `pass_semantic` contexts. After strengthening the
+  checker: **917**. Every one was re-rendered from its existing optimized
+  modules and still compares equal, and the full `mcglsl corpus` run
+  reproduces it (`pass` 261, `pass_optimized` 45, `pass_canonical` 20,
+  `pass_semantic` 917, 0 different).
+- **Controls.** `tools/review/spirv_sem_controls.py --limit 100`: 100/100
+  positive controls equal, and 116/116 one-token mutations detected.
+- **Probes.** `tools/review/spirv_sem_probes.sh`: 12 GLSL pairs. Each one
+  that behaves differently must compare different. The checker before this
+  review called `ssbo_reorder` and `image_reorder` equal. The probes cover
+  reordered SSBO and image accesses, atomics in a different order, a texture
+  moved across `discard`, swapped `?:` operands, a different loop trip count,
+  `precise`, `flat` versus `noperspective`, `-0.0` versus `0.0`, NaN payloads
+  and swapped `-` operands. `equal_inline` must compare equal.
+- **What equal means.** Equal renderings depend on spirv-opt's `-O` being
+  semantics-preserving. They ignore names, so interface renaming is checked by
+  the canonical dumps, not here. The checker is incomplete in the safe
+  direction: `vec4(n[0],v.xy)` versus `vec4(n[0],v)` loads the vector
+  differently and is reported as different.
+
+## Numerical check on the GPU
+
+`tools/review/gl_exec/` contains `glrun.c` (EGL with no window, an OpenGL 4.3
+core context and a compute shader on the real driver) and `run.py`. For each
+case it compares the 4,096 output words of the original and of each profile's
+`mcglsl obfuscate` output, bit for bit. The inputs include ±0, ±∞, NaN,
+subnormals, 2^24+1 and values near ±2^31. The cases exercise every
+type-directed pass: integer constructor literals, swizzle merging and
+truncation, `T(e)`, swizzle sets, folding, file-private constants, single-use
+and literal locals, writes between the declaration and the use, an adjacent
+user call, and compound declarations, including matrix × vector. On the
+NVIDIA GeForce RTX 4070 (driver GL), `constructors.comp` and `inline.comp`
+are identical in all three profiles.
+
+## Areas checked without a defect
+
+- **`fold_constants`.** Only `+ - *` and division by ±2^k, of literals
+  that are exact `f32` values with a normal exact result. `int` folds need
+  non-negative `int` operands (never `uint`) and a result in `[0, 2^31)`.
+  `/` must be exact, and there are no shifts or `%`. Overflow, wrap, division
+  by zero, shifts ≥ 32 and `int`/`uint` mixes are therefore never folded.
+- **`constructor_int_literals`.** Only `float`-based built-in
+  constructors, so `mat2(1.)`→`mat2(1)` stays diagonal. `dvec`, `ivec`,
+  `uvec`, `bvec`, arrays and structs are untouched, and `-0.` is kept.
+- **`constructor_swizzles`.** Swizzles are merged only for one pure base of
+  the same width. The identity rule applies only when the swizzle covers the
+  whole vector, so `vec4(a.x,a.y,..)` with a `vec3`/`vec4` `a` becomes
+  `vec4(a.xy,..)`, never `vec4(a,..)`. Truncating the last argument needs the
+  same basic type, and matrices are excluded. Types of merged swizzles are
+  recomputed rather than read from stale ids.
+- **`declaration_compound`.** `a*=M` builds `A*M`, never `M*A`. A `B` that
+  mentions `a`, contains macros, or has qualifiers is rejected. `B`'s side
+  effects run after `A` in both forms.
+- **`inline_locals`.** Writes of a dependency through `out`/`inout`
+  arguments, array elements, members, swizzles, macros, `++`, or later in the
+  using statement are hazards. So are uses in loops, branches, `?:` arms or
+  `&&`/`||` right operands, jumps in between, and implicit conversions.
+- **`inline_global_constants`.** Literal-only, exact type, declared once,
+  private to the file, no directive uses, resolved occurrences only.
+
+## Still open
+
+- Function purity is still decided by name: a user overload of a built-in's
+  name is treated as the built-in (item 11 note).
+- `return_ternary`/`drop_else` stay opt-in. No SPIR-V level can confirm them.
+- The GPU check covers handwritten compute cases, not the corpus vertex and
+  fragment shaders. Those would need uniform and attribute set-up, and are
+  covered by the SPIR-V levels and the in-game runs.
+- `spirv_sem` treats an `OpUndef` like any other value: two undefined values
+  compare equal.

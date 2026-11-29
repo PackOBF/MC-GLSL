@@ -57,6 +57,27 @@ fn user_call(n: &Ident) -> bool {
     !crate::builtins::is_builtin_function(&n.name)
 }
 
+/// Built-ins that synchronize with or write memory other invocations (or
+/// other names) can observe: a read of shared memory, a buffer or an image
+/// must not move across them.
+fn memory_effect(name: &str) -> bool {
+    matches!(name, "barrier" | "memoryBarrier" | "memoryBarrierAtomicCounter" | "memoryBarrierBuffer" | "memoryBarrierShared"
+        | "memoryBarrierImage" | "groupMemoryBarrier" | "imageStore" | "EmitVertex" | "EndPrimitive" | "EmitStreamVertex"
+        | "EndStreamPrimitive" | "beginInvocationInterlockARB" | "endInvocationInterlockARB" | "beginInvocationInterlockNV"
+        | "endInvocationInterlockNV" | "subpassLoad")
+        || name.starts_with("atomic")
+        || name.starts_with("imageAtomic")
+}
+
+/// Built-ins whose result depends on the control flow of neighbouring
+/// invocations (derivatives, implicit-LOD sampling): they must not move
+/// across a call that may `discard`, after which derivatives are undefined
+/// when the exit is non-uniform (GLSL 4.60 §6.4).
+fn control_flow_sensitive(name: &str) -> bool {
+    name.starts_with("dFd") || name.starts_with("fwidth") || name.starts_with("texture") || name.starts_with("shadow")
+        || name.starts_with("interpolateAt")
+}
+
 /// Names read by an expression, whether any of them may be a global, and
 /// whether it can be moved (no side effects, no user calls, no macros).
 struct Reads<'a> {
@@ -66,12 +87,15 @@ struct Reads<'a> {
     /// types): a declaration of one of them in between would rebind it.
     bound: HashSet<String>,
     global: bool,
+    /// Reads writable shared memory (a `buffer`/`shared` global, an image).
+    memory: bool,
     movable: bool,
     /// Calls a user function (allowed only at an adjacent use, see
     /// [`Ctx::effectful_use_ok`]).
     calls: bool,
     locals: &'a HashSet<NodeId>,
     macros: &'a HashSet<String>,
+    memory_names: &'a HashSet<String>,
 }
 
 impl Visit for Reads<'_> {
@@ -81,7 +105,9 @@ impl Visit for Reads<'_> {
         }
         if role == IdentRole::VarRef {
             self.names.insert(i.name.clone());
-            self.global |= !self.locals.contains(&i.id);
+            let global = !self.locals.contains(&i.id);
+            self.global |= global;
+            self.memory |= global && self.memory_names.contains(&i.name);
         }
         if matches!(role, IdentRole::VarRef | IdentRole::CallRef | IdentRole::TypeRef) {
             self.bound.insert(i.name.clone());
@@ -95,6 +121,14 @@ impl Visit for Reads<'_> {
             ExprKind::Assign(..) | ExprKind::Postfix(..) | ExprKind::Unary(UnaryOp::PreInc | UnaryOp::PreDec, _) => self.movable = false,
             ExprKind::Call { callee: Callee::Name(n), .. } if writes_argument(&n.name) => self.movable = false,
             ExprKind::Call { callee: Callee::Name(n), .. } if user_call(n) => self.calls = true,
+            ExprKind::Call { callee: Callee::Name(n), .. } if memory_effect(&n.name) => self.movable = false,
+            ExprKind::Call { callee: Callee::Name(n), .. } => {
+                // An image read sees other invocations' and other names'
+                // writes; a derivative must not cross a possible `discard`
+                // (any user call), as a global read must not cross a call.
+                self.memory |= n.name.starts_with("image");
+                self.global |= control_flow_sensitive(&n.name) || n.name.starts_with("image");
+            }
             ExprKind::Call { callee: Callee::Method(_, m), .. } if m.name != "length" => self.movable = false,
             _ => {}
         }
@@ -103,9 +137,13 @@ impl Visit for Reads<'_> {
 }
 
 fn lvalue_root(e: &Expr) -> Option<&str> {
+    lvalue_root_ident(e).map(|i| i.name.as_str())
+}
+
+fn lvalue_root_ident(e: &Expr) -> Option<&Ident> {
     match &e.kind {
-        ExprKind::Ident(i) => Some(&i.name),
-        ExprKind::Field(x, _) | ExprKind::Index(x, _) => lvalue_root(x),
+        ExprKind::Ident(i) => Some(i),
+        ExprKind::Field(x, _) | ExprKind::Index(x, _) => lvalue_root_ident(x),
         _ => None,
     }
 }
@@ -128,6 +166,11 @@ struct Hazard<'a> {
     reads: &'a HashSet<String>,
     bound: &'a HashSet<String>,
     global: bool,
+    /// The initializer reads writable shared memory: no memory effect and
+    /// no write to any shared-memory name (aliasing) may come between.
+    memory: bool,
+    memory_names: &'a HashSet<String>,
+    locals: &'a HashSet<NodeId>,
     macros: &'a HashSet<String>,
     /// Allow the store of a top-level assignment (it happens after its
     /// right operand, which contains the use, is evaluated).
@@ -149,8 +192,10 @@ impl Visit for Hazard<'_> {
         self.found = true;
     }
     fn visit_stmt(&mut self, s: &Stmt) {
+        // A `case`/`default` label is a jump target: control can enter
+        // between the declaration and the use.
         if matches!(s.kind, StmtKind::Return(_) | StmtKind::Discard | StmtKind::Break | StmtKind::Continue
-            | StmtKind::Directive(_) | StmtKind::Conditional(_)) {
+            | StmtKind::Directive(_) | StmtKind::Conditional(_) | StmtKind::Case(_) | StmtKind::Default) {
             self.found = true;
         }
         if !self.found {
@@ -158,7 +203,12 @@ impl Visit for Hazard<'_> {
         }
     }
     fn visit_expr(&mut self, e: &Expr) {
-        let writes = |x: &Expr| lvalue_root(x).map_or(true, |r| self.reads.contains(r));
+        let writes = |x: &Expr| {
+            lvalue_root_ident(x).map_or(true, |r| {
+                self.reads.contains(&r.name)
+                    || (self.memory && self.global && !self.locals.contains(&r.id) && self.memory_names.contains(&r.name))
+            })
+        };
         match &e.kind {
             ExprKind::Assign(_, l, _) if Some(e.id) != self.allow_top_store => self.found |= writes(l),
             ExprKind::Postfix(_, x) | ExprKind::Unary(UnaryOp::PreInc | UnaryOp::PreDec, x) => self.found |= writes(x),
@@ -166,6 +216,10 @@ impl Visit for Hazard<'_> {
                 if writes_argument(&n.name) || user_call(n) {
                     self.found |= (user_call(n) && self.global) || args.iter().any(|a| mentions(a, self.reads));
                 }
+                // Atomics write their first argument through any alias.
+                self.found |= self.global && self.memory && memory_effect(&n.name);
+                self.found |= self.global && matches!(n.name.as_str(), "barrier" | "memoryBarrier" | "memoryBarrierShared"
+                    | "memoryBarrierBuffer" | "memoryBarrierImage" | "groupMemoryBarrier");
             }
             _ => {}
         }
@@ -255,7 +309,11 @@ impl Quiet<'_> {
             fn visit_expr(&mut self, e: &Expr) {
                 match &e.kind {
                     ExprKind::Assign(..) | ExprKind::Postfix(..) | ExprKind::Unary(UnaryOp::PreInc | UnaryOp::PreDec, _) => self.1 = false,
-                    ExprKind::Call { callee: Callee::Name(n), .. } if user_call(n) || writes_argument(&n.name) => self.1 = false,
+                    ExprKind::Call { callee: Callee::Name(n), .. }
+                        if user_call(n) || writes_argument(&n.name) || memory_effect(&n.name) || n.name.starts_with("image") =>
+                    {
+                        self.1 = false
+                    }
                     ExprKind::Call { callee: Callee::Method(_, m), .. } if m.name != "length" => self.1 = false,
                     _ => {}
                 }
@@ -348,6 +406,7 @@ struct Ctx<'a> {
     /// Identifier occurrences in a written position.
     written: HashSet<NodeId>,
     macros: &'a HashSet<String>,
+    memory: &'a HashSet<String>,
 }
 
 impl Ctx<'_> {
@@ -404,7 +463,8 @@ impl Ctx<'_> {
         if !matches!(t, Ty::Num { base, .. } if *base != crate::types::Base::Double) || *t != self.types.of(init) {
             return None;
         }
-        let mut reads = Reads { names: HashSet::new(), bound: HashSet::new(), global: false, movable: true, calls: false, locals: &self.locals, macros: self.macros };
+        let mut reads = Reads { names: HashSet::new(), bound: HashSet::new(), global: false, memory: false, movable: true, calls: false,
+            locals: &self.locals, macros: self.macros, memory_names: self.memory };
         reads.visit_expr(init);
         if !reads.movable || reads.bound.contains(&d.name.name) {
             return None;
@@ -412,7 +472,8 @@ impl Ctx<'_> {
         if reads.calls {
             return self.effectful_use_ok(stmts, i, k, use_id, &reads).then_some(use_id);
         }
-        let hazard = |allow: Option<NodeId>| Hazard { reads: &reads.names, bound: &reads.bound, global: reads.global, macros: self.macros, allow_top_store: allow, found: false };
+        let hazard = |allow: Option<NodeId>| Hazard { reads: &reads.names, bound: &reads.bound, global: reads.global, memory: reads.memory,
+            memory_names: self.memory, locals: &self.locals, macros: self.macros, allow_top_store: allow, found: false };
         let StmtKind::Declaration(Declaration { kind: DeclKind::Variables { declarators, .. }, .. }) = &stmts[i].kind else { return None };
         // Later declarators of the same declaration.
         for dc in &declarators[k + 1..] {
@@ -603,7 +664,7 @@ fn for_each_list(items: &mut [ExternalItem], f: &mut dyn FnMut(&mut Vec<Stmt>) -
     l.1
 }
 
-fn analysis<'a>(shader: &Shader, env: &TypeEnv, macros: &'a HashSet<String>, pinned: &HashSet<String>) -> Ctx<'a> {
+fn analysis<'a>(shader: &Shader, env: &'a TypeEnv, macros: &'a HashSet<String>, pinned: &HashSet<String>) -> Ctx<'a> {
     use crate::symbols::{LocalKind, UnionWith};
     let syms = analyze(shader);
     let types = crate::types::infer(shader, env);
@@ -642,7 +703,7 @@ fn analysis<'a>(shader: &Shader, env: &TypeEnv, macros: &'a HashSet<String>, pin
         }
         all_uses.insert(decl, uses);
     }
-    Ctx { types, locals, single_use, all_uses, written: written_occurrences(shader), macros }
+    Ctx { types, locals, single_use, all_uses, written: written_occurrences(shader), macros, memory: &env.memory }
 }
 
 /// Identifier occurrences that may be written: roots of assignment
@@ -744,6 +805,11 @@ fn apply(stmts: &mut Vec<Stmt>, site: &Site, next_id: &mut u32) {
 /// candidate is applied (re-analysing after each, since a rewrite moves
 /// expressions); with `Sites::one(k)` only the `k`-th candidate of the file.
 pub fn inline_locals(shader: &mut Shader, env: &TypeEnv, macros: &HashSet<String>, pinned: &HashSet<String>, sel: &mut Sites) -> usize {
+    // A local of another precision than its initializer rounds the value
+    // (see `TypeEnv::precision`); not attempted where precision matters.
+    if env.precision {
+        return 0;
+    }
     let mut n = 0;
     loop {
         let ctx = analysis(shader, env, macros, pinned);
@@ -788,6 +854,10 @@ pub fn inline_locals(shader: &mut Shader, env: &TypeEnv, macros: &HashSet<String
 pub fn inline_global_constants(shader: &mut Shader, env: &TypeEnv, macros: &HashSet<String>, pinned: &HashSet<String>,
                                private: &HashSet<String>, preserve: &HashSet<String>, sel: &mut Sites) -> usize {
     use crate::symbols::UnionWith;
+    // A `const` has the default precision; a literal has none.
+    if env.precision {
+        return 0;
+    }
     let syms = analyze(shader);
     let types = crate::types::infer(shader, env);
     let unioned: HashSet<&str> = syms.unions.iter().filter_map(|(_, w)| match w {
@@ -995,5 +1065,42 @@ mod tests {
         keep("void f(float a){\n#ifdef A\nfloat x=a;\n#else\nint x=1;\n#endif\ngl_FragDepth=float(x);}");
         // An overloaded user function in the initializer is a user call.
         keep("float k(float v){return v;}vec2 k(vec2 v){return v;}void f(float a){float x=k(a);gl_FragDepth=x;}");
+    }
+
+    // Review (2026-11-29, type-pass review): hazards that are not writes of
+    // a variable the initializer names.
+    #[test]
+    fn review_memory_synchronization_and_aliasing() {
+        // Shared memory read moved across a barrier.
+        keep("shared float s[4];void f(){float t=s[0];barrier();gl_FragDepth=t;}");
+        keep("shared float s[4];void f(){float t=s[0];memoryBarrierShared();gl_FragDepth=t;}");
+        // Image read moved across an image store.
+        keep("layout(r32f)uniform image2D img;void f(){vec4 t=imageLoad(img,ivec2(0));imageStore(img,ivec2(0),vec4(1));gl_FragColor=t;}");
+        // Two buffer blocks may alias the same memory.
+        keep("buffer A{float x;}a;buffer B{float y;}b;void f(){float t=a.x;b.y=2.;gl_FragDepth=t;}");
+        keep("buffer A{float x;};buffer B{float y;};void f(){float t=x;y=2.;gl_FragDepth=t;}");
+        keep("buffer A{uint x;}a;buffer B{uint y;}b;void f(){uint t=a.x;atomicAdd(b.y,1u);gl_FragDepth=float(t);}");
+    }
+
+    #[test]
+    fn review_derivatives_do_not_cross_calls() {
+        // `d()` may discard: implicit derivatives after a non-uniform
+        // discard are undefined.
+        keep("void d(){if(gl_FragCoord.x>1.)discard;}void f(float v){float t=dFdx(v);d();gl_FragDepth=t;}");
+        keep("void d(){if(gl_FragCoord.x>1.)discard;}void f(float v){float t=fwidth(v);d();gl_FragDepth=t;}");
+        // Without a call in between it still inlines.
+        assert_eq!(run("void f(float v){float t=dFdx(v);gl_FragDepth=t;}"), "void f(float v){gl_FragDepth=dFdx(v);}");
+    }
+
+    #[test]
+    fn review_precision_qualifiers_block_inlining() {
+        // `t` (default highp) holds a mediump product; inlined, `a*b+c` would
+        // be evaluated entirely in mediump (glslang emits RelaxedPrecision
+        // for it, also for desktop Vulkan GLSL).
+        keep("void f(mediump float a,mediump float b){float t=a*b;mediump float c=a;gl_FragDepth=t+c;}");
+        keep("#version 300 es\nprecision mediump float;out vec4 o;uniform highp float u;void main(){float t=u*u;o=vec4(t);}");
+        keep("precision mediump float;uniform float u;void f(){float t=u*u;gl_FragDepth=t;}");
+        let src = "#version 300 es\nprecision mediump float;out vec4 o;const float g=.1;uniform highp float h;void main(){o=vec4(h*g);}";
+        assert_eq!(globals(src, &["g"]), print(&parse(src, &ParseOptions::default()).unwrap(), PrintStyle::Minified));
     }
 }

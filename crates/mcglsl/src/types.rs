@@ -193,6 +193,35 @@ pub struct TypeEnv {
     pub structs: HashMap<String, Option<HashMap<String, Ty>>>,
     /// Macro names visible in some unit containing the file.
     pub macros: HashSet<String>,
+    /// File-scope names of writable shared memory: `buffer` and `shared`
+    /// variables, `buffer` block instances and members of nameless `buffer`
+    /// blocks. Another invocation, or a write through another name (buffers
+    /// may alias), can change what they read.
+    pub memory: HashSet<String>,
+    /// Precision qualifiers can change evaluation in some file of the
+    /// environment: an ES `#version`, a `precision` statement, or a `lowp` /
+    /// `mediump` keyword anywhere (also in a macro body or an inactive
+    /// branch). glslang then emits `RelaxedPrecision`, also for desktop GLSL
+    /// compiled for Vulkan, and moving an expression out of a variable of a
+    /// different precision changes the precision it is evaluated in.
+    pub precision: bool,
+}
+
+/// See [`TypeEnv::precision`].
+pub fn precision_sensitive(sh: &Shader) -> bool {
+    use crate::lexer::{Tok, Token};
+    fn scan(ts: &[Token]) -> bool {
+        ts.iter().any(|t| match &t.tok {
+            Tok::Ident(s) => matches!(s.as_str(), "lowp" | "mediump" | "precision"),
+            Tok::Directive(d) => (d.name == "version" && d.tokens.iter().any(|t| t.ident() == Some("es"))) || scan(&d.tokens),
+            _ => false,
+        })
+    }
+    scan(&crate::lexer::lex(&crate::print(sh, crate::PrintStyle::Minified)).tokens)
+}
+
+fn memory_qualified(qs: &[Qualifier]) -> bool {
+    qs.iter().any(|q| matches!(q, Qualifier::Keyword(k) if k == "buffer" || k == "shared"))
 }
 
 /// Inferred types of one file.
@@ -223,6 +252,8 @@ struct Decls {
     structs: Vec<(String, HashMap<String, Ty>, bool)>,
     /// Other global-scope names (block names, struct names, functions).
     other_globals: HashSet<String>,
+    /// See [`TypeEnv::memory`].
+    memory: HashSet<String>,
     depth: u32,
 }
 
@@ -293,6 +324,9 @@ impl Visit for Decls {
         match &d.kind {
             DeclKind::Variables { ty, declarators } => {
                 let base = spec_ty(&ty.ty);
+                if global && memory_qualified(&ty.qualifiers) {
+                    self.memory.extend(declarators.iter().map(|dc| dc.name.name.clone()));
+                }
                 for dc in declarators {
                     self.vars.push((dc.name.id, dc.name.name.clone(), with_array(base.clone(), dc.array.as_ref()), global));
                 }
@@ -300,10 +334,18 @@ impl Visit for Decls {
             DeclKind::Prototype(p) => {
                 self.functions.push((p.name.name.clone(), spec_ty(&p.return_type.ty)));
             }
-            DeclKind::Block { name, members, instance, .. } => {
+            DeclKind::Block { name, members, instance, qualifiers } => {
                 let mut table = HashMap::new();
                 let mut conflict = false;
                 member_table(members, &mut table, &mut conflict);
+                if memory_qualified(qualifiers) {
+                    match instance {
+                        Some((inst, _)) => {
+                            self.memory.insert(inst.name.clone());
+                        }
+                        None => self.memory.extend(table.keys().cloned()),
+                    }
+                }
                 self.other_globals.insert(name.name.clone());
                 match instance {
                     Some((inst, arr)) => {
@@ -360,7 +402,9 @@ impl TypeEnv {
         let mut env = TypeEnv { macros: macros.clone(), ..Default::default() };
         let mut other: HashSet<String> = HashSet::new();
         for sh in files {
+            env.precision |= precision_sensitive(sh);
             let d = collect(sh);
+            env.memory.extend(d.memory.iter().cloned());
             for (_, name, t, global) in d.vars {
                 if global {
                     let t = match env.globals.remove(&name) {

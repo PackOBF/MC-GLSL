@@ -455,6 +455,10 @@ opaque) to every expression it can type; everything else is `Unknown`.
   `float` (and to `double`); `int`+`uint` (version-dependent) is unknown.
   Linear-algebra products, swizzles (one set, in range), struct and block
   members, indexing, `.length()`, constructors of built-in types.
+* `TypeEnv::memory`: file-scope `buffer`/`shared` names of the
+  environment; `TypeEnv::precision`: some file has an ES `#version`, a
+  `precision` statement or a `lowp`/`mediump` token (glslang emits
+  `RelaxedPrecision` then, also for desktop GLSL compiled for Vulkan).
 * Built-in functions: component-wise `genType` functions (all arguments
   must agree in shape or be scalars), geometric, matrix, relational, bit
   casts, texture lookups by sampler basic type (shadow samplers unknown).
@@ -515,13 +519,13 @@ all with zero per-file regressions):
 | `strip_prototype_params` | B, A | 0 | no prototypes in vanilla; tested |
 | `compound_assignment` `x=x+y`→`x+=y` | A | −136 / −34 | pure lvalue, same operand; `y` must not write `x` (no assignment/`++`/`--`, no built-in with an output argument, calls only when `x` is a function-local not passed to them, see `docs/REVIEW.md` item 11); SPIR-V differs only in load order: confirmed equal after `spirv-opt -O --compact-ids` |
 | `remove_unused` (dead functions/constants) | A | 0 | mark and sweep per unit over *resolved* references (an occurrence that resolves to a local in every variant never keeps a global alive, whatever its spelling after renaming); every vanilla function is used by some importer of its include in some variant; tested; removes unused include API, hence Aggressive |
-| `inline_locals` | A | −2630 / −1331 | `inline.rs`: a single-use local whose initializer has exactly the declared type, moved to its use in the same statement list when the use is evaluated exactly once (not in a loop, branch, `?:` arm, `&&`/`||` right operand, lvalue or out argument) and nothing in between writes or rebinds what the initializer reads; initializers calling user functions only to an adjacent use with otherwise "quiet" operands; literal-valued, never-written locals at every use; never for names used by any macro of the unit, doubles, qualified declarations |
+| `inline_locals` | A | −2630 / −1331 | `inline.rs`: a single-use local whose initializer has exactly the declared type, moved to its use in the same statement list when the use is evaluated exactly once (not in a loop, branch, `?:` arm, `&&`/`||` right operand, lvalue or out argument) and nothing in between writes or rebinds what the initializer reads; initializers calling user functions only to an adjacent use with otherwise "quiet" operands; literal-valued, never-written locals at every use; never for names used by any macro of the unit, doubles, qualified declarations; initializers reading `buffer`/`shared` memory or images do not cross barriers, image stores, atomics or writes to such names, derivative/implicit-LOD initializers do not cross user calls (possible `discard`); nothing where precision qualifiers matter (`TypeEnv::precision`) |
 | `inline_global_constants` | A | −556 / −240 | file-scope `const` with a literal initializer of exactly its type, declared once at the top level, mentioned by no other file of any unit containing the file and by no directive token: every resolved use becomes the literal. A `const` is never part of a program interface, so this also applies to names on the external list (e.g. `Saturation`, a uniform in 1.21.4 and a `const` from 1.21.5); `--preserve` names are kept |
 | `constructor_int_literals` `vec3(1.)`→`vec3(1)` | B, A | −1398 / −618 (B: −1243 / −572) | float-based constructors, integer values ≤ 2^24 (exact int→float conversion), not `-0.`; byte-identical SPIR-V |
 | `swizzle_sets` `.rgb`→`.xyz` (or `.xyz`→`.rgb`) | B, A | −2 / −95 (B: 0 / −100) | only on bases typed as vectors, never producing a macro name; byte-identical SPIR-V |
 | `constructor_swizzles` | A | −93 / −58 | `vec4(a.x,a.y,..)`→`vec4(a.xy,..)` for pure bases, identity swizzles, `T(e)`→`e` when `e` has type `T`, last-argument truncation without conversion |
 | `fold_constants` | A | −73 / −27 | bit-exact `f32` folds (`fold_float`: exact result, normal, power-of-two divisors) and overflow-free non-negative `int` folds; tested against Rust `f32` arithmetic bit for bit |
-| `declaration_compound` `vec4 a=A;a*=B;`→`vec4 a=A*B;` | A | −28 / −7 | adjacent, destination is the resolved local, `B` does not mention it, result type equals the declared type |
+| `declaration_compound` `vec4 a=A;a*=B;`→`vec4 a=A*B;` | A | −28 / −7 | adjacent, destination is the resolved local, `B` does not mention it, `A` and the result both have exactly the declared type (no conversion at the declaration), not where precision qualifiers matter |
 | `return_ternary` `if(c)return a;return b;`→`return c?a:b;` | opt-in | −398 / −121 | exact types; equivalent, but glslang emits a different CFG (early returns go through spirv-opt's merge-return wrapper), so no SPIR-V level can confirm it mechanically: enabled by no profile |
 | `drop_else` `if(c)return a;else S`→`if(c)return a;S` | opt-in | −85 / −50 | `return`/`break`/`continue` only (not `discard`); same CFG caveat as `return_ternary` |
 
@@ -574,13 +578,24 @@ with the module-level declarations compared as a set (`pass_canonical`:
 only their order differs), or equal under the semantic rendering of
 `spirv_sem.rs` (`pass_semantic`): pure instructions as expression trees
 independent of their placement, effects (stores, calls, writable loads,
-control flow, phis) in block order, implicit-LOD/derivative/image-fetch and
-integer-division instructions pinned to their block, entry-point interface
-as a set. Each level is reported separately; anything else is
+control flow, phis, resultless instructions, `Modf`/`Frexp` pointer forms,
+other extended-instruction sets, subgroup operations) in block order with
+their result decorations, implicit-LOD/derivative/image-read and
+integer-division instructions pinned to their block and to the number of
+earlier effects in it that can change them (calls, image writes, atomics,
+barriers, stores outside invocation-private memory), entry-point interface
+as a set. Loads are pure only from `Input`, `UniformConstant`,
+`PushConstant` or non-`BufferBlock` `Uniform` variables that are not
+`Volatile`/`Coherent`/`HelperInvocation`; a rendering past the depth limits
+is no verdict (`docs/REVIEW.md` items 12–14, probes in
+`tools/review/spirv_sem_probes.sh`). Each level is reported separately; anything else is
 `spirv_differs` and fails the run. `tools/review/spirv_sem_controls.py`
 checks the semantic level: unmodified outputs compare equal and one-token
 mutations (operator, literal, swizzle) compare different (80/80 and 92/92
-detected on the corpus). The property/fuzz tests
+detected on the corpus; 100/100 and 116/116 with `--limit 100` after the
+type-pass review). `tools/review/gl_exec/run.py` executes handwritten
+compute cases for every type-directed pass on the real OpenGL driver (EGL,
+no window) and compares original and obfuscated output bit for bit. The property/fuzz tests
 also obfuscate every accepted random input and check re-parsing and the
 canonical dump.
 

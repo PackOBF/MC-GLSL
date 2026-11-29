@@ -367,10 +367,15 @@ pub fn swizzle_sets(shader: &mut Shader, types: &Types, macros: &HashSet<String>
 /// `B` does not mention it, and `T op B` has exactly the declared type `T`.
 /// `a op= B` means `a = a op B` with `a` read once; `a` holds `A` at that
 /// point and `B` cannot reach it, so `A op B` computes the same value in the
-/// same order (`A` first, then `B`). No qualifier is allowed on the
-/// declaration.
+/// same order (`A` first, then `B`). `A` must already have type `T` (no
+/// implicit conversion at the declaration), no qualifier is allowed on the
+/// declaration, and nothing is done where precision qualifiers matter.
 pub fn declaration_compound(shader: &mut Shader, env: &crate::types::TypeEnv, macros: &HashSet<String>, pinned: &HashSet<String>, sel: &mut crate::transform::Sites) -> usize {
     use crate::symbols::{analyze, Target, UnionWith};
+    // `a` rounds `A` to its own precision (see `TypeEnv::precision`).
+    if env.precision {
+        return 0;
+    }
     let types = crate::types::infer(shader, env);
     let syms = analyze(shader);
     let mut unified: HashSet<u32> = HashSet::new();
@@ -391,6 +396,8 @@ pub fn declaration_compound(shader: &mut Shader, env: &crate::types::TypeEnv, ma
         pinned: &'a HashSet<String>,
         sel: &'a mut crate::transform::Sites,
         next_id: u32,
+        /// Types of the initializers built here (`T op B` has type `T`).
+        built: std::collections::HashMap<NodeId, Ty>,
     }
     impl V<'_> {
         fn list(&mut self, stmts: &mut Vec<Stmt>) {
@@ -419,6 +426,12 @@ pub fn declaration_compound(shader: &mut Shader, env: &crate::types::TypeEnv, ma
                 _ => return false,
             };
             let Some(Initializer::Expr(a)) = &d.init else { return false };
+            // `a` holds `A` converted to `T`; `A op B` without that
+            // conversion would compute in `A`'s type (`float a=i;a+=j;`
+            // with `int`s adds in `float`, `i+j` in `int`).
+            if self.built.get(&a.id).cloned().unwrap_or_else(|| self.types.of(a)) != t {
+                return false;
+            }
             let mentions = |e: &Expr| {
                 struct M<'a>(&'a str, bool);
                 impl crate::visit::Visit for M<'_> {
@@ -440,6 +453,7 @@ pub fn declaration_compound(shader: &mut Shader, env: &crate::types::TypeEnv, ma
             let b = (**b).clone();
             let id = NodeId(self.next_id);
             self.next_id += 1;
+            self.built.insert(id, t.clone());
             d.init = Some(Initializer::Expr(Expr {
                 grouping: 0,
                 source_grouping: 0,
@@ -488,7 +502,7 @@ pub fn declaration_compound(shader: &mut Shader, env: &crate::types::TypeEnv, ma
     }
     let before = sel.applied;
     let start = shader.id_bound();
-    let mut v = V { types: &types, target: &target, macros, pinned, sel, next_id: start };
+    let mut v = V { types: &types, target: &target, macros, pinned, sel, next_id: start, built: Default::default() };
     walk_mut::items(&mut v, &mut shader.items);
     let (n, end) = (v.sel.applied - before, v.next_id);
     for _ in start..end {
@@ -1039,6 +1053,14 @@ mod tests {
         keep("#define M 2.\nvoid f(float v){float a=v;a*=M;gl_FragDepth=a;}");
         keep("#define INC a++\nvoid f(float v){float a=v;a*=2.;INC;gl_FragDepth=a;}");
         keep("void f(int v){int a=v;a/=2.;}");
+        // Review: the initializer must already have the declared type. With
+        // `int` operands `float a=i;a+=j;` adds in `float`; `i+j` would add
+        // (and wrap) in `int`, `7/2` would divide in `int`.
+        keep("void f(int i,int j){float a=i;a+=j;gl_FragDepth=a;}");
+        keep("void f(){float a=7;a/=2;gl_FragDepth=a;}");
+        keep("void f(uint i){float a=i;a*=3u;gl_FragDepth=a;}");
+        // Precision: `a` (default highp) rounds `x*y`; `x*y*z` would be mediump.
+        keep("void f(mediump float x,mediump float y,mediump float z){float a=x*y;a*=z;gl_FragDepth=a;}");
     }
 
     /// The int literal denotes the same `float` once converted: for every

@@ -66,3 +66,30 @@ fn review_compiler_and_fixed_points() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// `--help`/`-h` prints the subcommand's usage and has no side effects (a
+/// `corpus --help` used to start a full corpus run).
+#[test]
+fn help_prints_usage_without_side_effects() {
+    let dir = std::env::temp_dir().join(format!("mcglsl-help-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for cmd in ["parse", "print", "minify", "obfuscate", "expand", "validate", "spirv-sem", "process-pack", "corpus",
+                "report-diff", "obf-experiment", "size"] {
+        for flag in ["--help", "-h"] {
+            let o = std::process::Command::new(env!("CARGO_BIN_EXE_mcglsl"))
+                .current_dir(&dir)
+                .args([cmd, flag])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{cmd} {flag}");
+            let text = String::from_utf8_lossy(&o.stdout);
+            assert!(text.contains(&format!("mcglsl {cmd}")), "{cmd} {flag}: {text}");
+        }
+    }
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_mcglsl")).current_dir(&dir).arg("--help").output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("mcglsl corpus"));
+    // Nothing was written in the working directory.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

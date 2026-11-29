@@ -1,0 +1,29 @@
+#version 430
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer I { float inp[256]; };
+layout(std430,binding=1) buffer O { uint outp[4096]; };
+uint k=0u;
+void put(float v){ outp[gl_LocalInvocationID.x*64u+k]=floatBitsToUint(v); k++; }
+void puti(int v){ outp[gl_LocalInvocationID.x*64u+k]=uint(v); k++; }
+void put4(vec4 v){ put(v.x);put(v.y);put(v.z);put(v.w); }
+float g=1.;
+float bump(float x){ g*=2.; return x+g; }
+void wr(out float o){ o=7.; }
+void main(){
+  uint i=gl_LocalInvocationID.x;
+  float a=inp[i], b=inp[(i+7u)&255u], c=inp[(i+13u)&255u];
+  float e=max(a,b); put(e*2.);
+  float s=a+b; put(s*c);
+  float t=a; a=2.; put(t);              // write in between
+  vec3 v=vec3(a,b,c); float x=v.x; v.x=c; put(x+v.x);
+  float y=b; wr(b); put(y+b);
+  float h=bump(c); put(h*c);            // adjacent user call
+  float h2=bump(a); put(g+h2);
+  const float L=3.; float acc=0.; for(int j=0;j<3;j++) acc+=L*c; put(acc);
+  float d=-2.; put(d*d+c);
+  int n=int(b); float f=n; put(f/2.);   // implicit conversion
+  float z=c*2.; z*=b; put(z);           // declaration_compound
+  vec4 p=vec4(a,b,c,1.); p*=mat4(2.); put4(p);
+  float u=c; u+=a*b; put(u);
+  int ii=int(a), jj=int(b); float ff=ii; ff/=jj==0?1:jj; put(ff);
+}

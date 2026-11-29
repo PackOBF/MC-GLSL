@@ -641,7 +641,7 @@ fn spirv_semantic(dir: &Path) -> Result<String, String> {
         if !d.status.success() {
             return Err(String::from_utf8_lossy(&d.stderr).into_owned());
         }
-        out.push_str(&crate::spirv_sem::render(&String::from_utf8_lossy(&d.stdout)));
+        out.push_str(&crate::spirv_sem::render(&String::from_utf8_lossy(&d.stdout)).map_err(|e| format!("{st}: {e}"))?);
         out.push_str("\n--\n");
     }
     Ok(out)

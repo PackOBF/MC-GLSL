@@ -26,6 +26,7 @@ row in either metric.
 | 12 | `inline_locals` (A): single-use locals, adjacent user-call initializers, literal-valued locals; layer-2 brace/declaration cleanup | 486194 / 239497 | 435054 / 228974 | 389605 / 215961 | 328194 / 198686 | 0 | `corpus-typed-step2.json` |
 | 13 | `swizzle_sets` (B, A), `declaration_compound` (A); `return_ternary`, `drop_else` implemented but opt-in | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 328126 / 198514 | 0 | — |
 | 14 | `inline_global_constants` (A): file-private literal `const`s | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 | `corpus-typed-v1.json` |
+| 15 | type-pass review fixes (`docs/REVIEW.md` items 12–18; stricter `spirv_sem`) | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 (output byte-identical) | `corpus-typed-review.json` |
 
 Current savings (row 14):
 
@@ -48,7 +49,9 @@ SPIR-V (glslang, all 1,243 contexts): Conservative and Balanced
 byte-identical in every context. Aggressive: 261 identical, 45 identical
 after `spirv-opt -O`, 20 after canonical ids (declaration order only), 917
 equal under the semantic comparison (inlining reorders pure instructions;
-`crates/mcglsl-cli/src/spirv_sem.rs`), 0 different. The two opt-in passes
+`crates/mcglsl-cli/src/spirv_sem.rs`), 0 different. After the type-pass review strengthened the
+semantic comparison (SSBO loads, image reads, effect decorations, depth
+limits; `docs/REVIEW.md` items 12–14), all 917 still compare equal. The two opt-in passes
 (`return_ternary`, `drop_else`) produce ~580 contexts whose control-flow
 graph differs, which none of these levels can confirm; they stay off.
 

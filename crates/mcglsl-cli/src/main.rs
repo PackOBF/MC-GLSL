@@ -554,11 +554,18 @@ fn cmd_size(args: &Args) -> Result<ExitCode, String> {
 
 /// `mcglsl spirv-sem a.spvasm b.spvasm`: compare two `spirv-dis --raw-id`
 /// listings with the semantic rendering used by the corpus harness (exit 0
-/// if equal, 1 otherwise; `-o` writes the renderings next to the inputs).
+/// if equal, 1 if different, 2 if inconclusive; `-o` writes the renderings next to the inputs).
 fn cmd_spirv_sem(args: &Args) -> Result<ExitCode, String> {
     let [_, a, b] = &args.pos[..] else { return Err("usage: mcglsl spirv-sem <a.spvasm> <b.spvasm>".into()) };
     let ra = spirv_sem::render(&std::fs::read_to_string(a).map_err(|e| format!("{a}: {e}"))?);
     let rb = spirv_sem::render(&std::fs::read_to_string(b).map_err(|e| format!("{b}: {e}"))?);
+    let (ra, rb) = match (ra, rb) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            println!("inconclusive: {e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
     if ra == rb {
         println!("equal");
         Ok(ExitCode::SUCCESS)
@@ -572,8 +579,40 @@ fn cmd_spirv_sem(args: &Args) -> Result<ExitCode, String> {
     }
 }
 
+/// The usage lines of subcommand `cmd` (its `mcglsl cmd` line and the
+/// indented continuation lines after it), or the whole text.
+fn usage_for(cmd: Option<&str>) -> String {
+    let Some(cmd) = cmd else { return USAGE.to_string() };
+    let head = format!("  mcglsl {cmd}");
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in USAGE.lines() {
+        if line.starts_with("  mcglsl ") {
+            inside = line == head || line.starts_with(&format!("{head} "));
+        } else if !line.starts_with("   ") {
+            inside = false;
+        }
+        if inside {
+            out.push(line);
+        }
+    }
+    if out.is_empty() {
+        return USAGE.to_string();
+    }
+    format!("USAGE:\n{}\n", out.join("\n"))
+}
+
 fn main() -> ExitCode {
     let args = Args::parse(std::env::args().skip(1).collect());
+    // `--help`/`-h` (anywhere) prints usage and does nothing else.
+    if args.has("--help") || args.has("-h") || args.pos.first().map(String::as_str) == Some("help") {
+        let cmd = match args.pos.first().map(String::as_str) {
+            Some("help") => args.pos.get(1).map(String::as_str),
+            c => c,
+        };
+        println!("{}", usage_for(cmd));
+        return ExitCode::SUCCESS;
+    }
     let r = match args.pos.first().map(String::as_str) {
         Some("parse") => cmd_parse(&args),
         Some("print") => cmd_print(&args, PrintStyle::Pretty),
