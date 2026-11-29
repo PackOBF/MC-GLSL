@@ -11,6 +11,7 @@
 //! preserved by the obfuscator anyway, so an incomplete list only matters for
 //! user functions that overload a built-in name.
 
+/// Names of recognized GLSL built-in functions.
 pub const BUILTIN_FUNCTIONS: &[&str] = &[
     // 8.1 angle and trigonometry
     "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",

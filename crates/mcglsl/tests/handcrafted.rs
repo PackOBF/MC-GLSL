@@ -3,8 +3,9 @@
 //!   (and the file has no Minecraft imports) original and minified outputs
 //!   must both compile, with identical intermediate trees.
 //! * `malformed/`: first line `// expect: LINE:COL CATEGORY CODE`.
-//! * `semantic-invalid/`: must parse (validation is never implicit); with the
-//!   `validation` feature, `// expect-validation: CODE` must be reported.
+//! * `semantic-invalid/`: fixtures with a first-line
+//!   `// expect-validation: CODE` exercise standalone AST validation.
+//!   The full directory is covered by the context tests in `validation.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -97,6 +98,9 @@ fn semantically_invalid_shaders_parse() {
     for p in dir("semantic-invalid") {
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         let src = std::fs::read_to_string(&p).unwrap();
+        if !src.starts_with("// expect-validation: ") {
+            continue;
+        }
         let sh = parse(&src, &ParseOptions::for_path(&name)).unwrap_or_else(|d| panic!("{name}:\n{d}"));
         let _want = header(&src, "expect-validation");
         #[cfg(feature = "validation")]

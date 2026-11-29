@@ -28,6 +28,7 @@ pub enum ImportStyle {
 }
 
 impl ImportStyle {
+    /// Select the import rules for a Minecraft version. An unspecified version uses legacy rules.
     pub fn for_version(v: Option<&McVersion>) -> ImportStyle {
         match v {
             Some(v) if *v >= McVersion(vec![26, 3]) => ImportStyle::Shaderc,
@@ -36,27 +37,35 @@ impl ImportStyle {
     }
 }
 
+/// Information needed to resolve an import in its compilation context.
 #[derive(Clone, Debug)]
 pub struct ImportRequest<'a> {
+    /// Directive spelling used by the source.
     pub kind: ImportKind,
+    /// Whether the operand used angle brackets.
     pub angle: bool,
+    /// Operand path with delimiters removed.
     pub path: &'a str,
     /// Resource id of the file containing the directive.
     pub from: &'a str,
     /// Resource id of the root stage being compiled.
     pub root: &'a str,
+    /// Import rules governing the request.
     pub style: ImportStyle,
 }
 
+/// Source returned by an include resolver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedInclude {
     /// Canonical resource id (used for deduplication).
     pub id: String,
+    /// Contents of the resolved resource.
     pub source: String,
 }
 
 /// Supplies include sources. Implement this to plug in custom pack stacks.
 pub trait IncludeResolver {
+    /// Load an include or return a human-readable resolution error.
     fn resolve(&self, req: &ImportRequest<'_>) -> Result<ResolvedInclude, String>;
 }
 
@@ -110,13 +119,16 @@ pub fn resolve_id(req: &ImportRequest<'_>) -> Result<String, String> {
 /// In-memory sources keyed by resource id.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryResolver {
+    /// Include source text keyed by canonical resource id.
     pub files: HashMap<String, String>,
 }
 
 impl MemoryResolver {
+    /// Create an empty in-memory resolver.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Insert or replace the source at a resource id.
     pub fn insert(&mut self, id: impl Into<String>, source: impl Into<String>) -> &mut Self {
         self.files.insert(id.into(), source.into());
         self
@@ -138,6 +150,7 @@ impl IncludeResolver for MemoryResolver {
 /// `vanilla-shaders/vanilla/<version>`).
 #[derive(Clone, Debug, Default)]
 pub struct FsResolver {
+    /// Filesystem roots keyed by resource namespace.
     pub namespaces: HashMap<String, PathBuf>,
 }
 
@@ -162,6 +175,7 @@ impl FsResolver {
         FsResolver { namespaces }
     }
 
+    /// Translate a namespaced resource id to its filesystem path.
     pub fn path_of(&self, id: &str) -> Option<PathBuf> {
         let (ns, p) = id.split_once(':')?;
         Some(self.namespaces.get(ns)?.join(p))
@@ -181,9 +195,11 @@ impl IncludeResolver for FsResolver {
 /// Options for [`expand_imports`].
 #[derive(Clone, Debug)]
 pub struct ExpandOptions {
+    /// Import rules used during expansion.
     pub style: ImportStyle,
     /// Which directive kinds to expand.
     pub expand_moj_import: bool,
+    /// Whether to expand standard #include directives.
     pub expand_include: bool,
     /// Expand each resolved id at most once per root (Minecraft <= 26.2).
     pub dedupe: bool,
@@ -197,6 +213,7 @@ pub struct ExpandOptions {
 }
 
 impl ExpandOptions {
+    /// Create expansion options for the selected Minecraft import style.
     pub fn for_style(style: ImportStyle) -> ExpandOptions {
         match style {
             ImportStyle::MojImport => ExpandOptions {
@@ -224,6 +241,7 @@ impl ExpandOptions {
 /// Result of [`expand_imports`].
 #[derive(Clone, Debug)]
 pub struct Expanded {
+    /// Expanded GLSL text.
     pub source: String,
     /// Resource ids that were expanded, in order.
     pub included: Vec<String>,

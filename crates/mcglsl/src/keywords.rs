@@ -71,6 +71,7 @@ pub fn type_keyword_version(w: &str) -> Option<u32> {
     None
 }
 
+/// Return whether the spelling names a built-in type in the given GLSL version.
 pub fn is_type_keyword(w: &str, version: u32) -> bool {
     type_keyword_version(w).is_some_and(|v| version >= v)
 }

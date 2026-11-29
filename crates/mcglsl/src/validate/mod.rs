@@ -18,6 +18,7 @@ use crate::{
 use check::{Checker, Env, Interface};
 use pp::{Origin, PpResult};
 
+/// Options for standalone validation of an already parsed AST.
 #[derive(Clone, Debug, Default)]
 pub struct ValidationOptions {
     /// Names supplied externally. Their types are treated as unknown.
@@ -62,14 +63,20 @@ pub fn validate(shader: &Shader, opts: &ValidationOptions) -> Vec<Diagnostic> {
 /// expand directives and preserve the original diagnostic locations.
 #[derive(Clone, Copy)]
 pub struct StageSource<'a> {
+    /// Resource id used for import lookup and diagnostic locations.
     pub id: &'a str,
+    /// Previously parsed AST for the stage.
     pub shader: &'a Shader,
+    /// Original text of the stage, used during preprocessing.
     pub source: &'a str,
 }
 
+/// Compilation backend whose interface and preprocessing rules apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationBackend {
+    /// Minecraft's desktop OpenGL compilation environment.
     OpenGl,
+    /// Minecraft's Shaderc/Vulkan compilation environment.
     Vulkan,
 }
 
@@ -77,30 +84,39 @@ pub enum ValidationBackend {
 /// For Minecraft 26.3 both device backends use Vulkan GLSL and location-based
 /// linking. Set `backend` to the actual device API.
 pub struct ValidationContext<'a> {
+    /// Label used to identify this compilation variant in diagnostics.
     pub name: &'a str,
+    /// Minecraft version used for import and pipeline rules.
     pub minecraft: &'a McVersion,
+    /// Backend whose stage and linking rules apply.
     pub backend: ValidationBackend,
+    /// Injected macro names and optional replacement text.
     pub defines: &'a [(String, Option<String>)],
+    /// Source lookup for imports in this compilation variant.
     pub resolver: &'a dyn IncludeResolver,
 }
 
 /// External bindings supplied by the Minecraft context inventory.
 #[derive(Default)]
 pub struct PipelineBindings {
+    /// Vertex attribute names configured by the pipeline.
     pub attributes: Vec<String>,
     /// Resource name and configured kind or type.
     pub resources: Vec<(String, String)>,
 }
 
+/// Outcome of an explicit stage or pipeline validation.
 #[derive(Debug)]
 pub struct ValidationResult {
     /// False when at least one stage could not be analyzed completely enough
     /// to run the semantic checks. Errors may still have been found.
     pub checked: bool,
+    /// Diagnostics collected during validation.
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl ValidationResult {
+    /// Return whether any diagnostic is an error.
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(Diagnostic::is_error)
     }

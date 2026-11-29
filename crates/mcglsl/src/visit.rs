@@ -20,6 +20,7 @@ pub enum IdentRole {
     VarDecl,
     /// Function name in a prototype/definition.
     FunctionDecl,
+    /// A function parameter declaration.
     ParamDecl,
     /// Struct type name in a struct specifier.
     StructDecl,
@@ -53,33 +54,50 @@ pub enum IdentRole {
 
 macro_rules! visitor {
     ($Trait:ident, $walk:ident, $($m:tt)?) => {
+        /// Traversal hooks for visiting a shader AST in source order.
         pub trait $Trait {
+            /// Visit a file-scope item and its descendants by default.
             fn visit_external_item(&mut self, it: & $($m)? ExternalItem) { $walk::external_item(self, it) }
+            /// Visit a function definition and its signature and body by default.
             fn visit_function(&mut self, f: & $($m)? FunctionDefinition) { $walk::function(self, f) }
+            /// Visit a declaration and its descendants by default.
             fn visit_declaration(&mut self, d: & $($m)? Declaration) { $walk::declaration(self, d) }
+            /// Visit a statement and its descendants by default.
             fn visit_stmt(&mut self, s: & $($m)? Stmt) { $walk::stmt(self, s) }
+            /// Visit an expression and its descendants by default.
             fn visit_expr(&mut self, e: & $($m)? Expr) { $walk::expr(self, e) }
+            /// Visit a type specifier and its descendants by default.
             fn visit_type_specifier(&mut self, t: & $($m)? TypeSpecifier) { $walk::type_specifier(self, t) }
+            /// Visit a preprocessing directive and its tokens by default.
             fn visit_directive(&mut self, d: & $($m)? Directive) { $walk::directive(self, d) }
+            /// Visit a conditional branch's opening directive and operands by default.
             fn visit_cond_kind(&mut self, k: & $($m)? CondKind) { $walk::cond_kind(self, k) }
+            /// Visit an identifier in its grammatical role.
             fn visit_ident(&mut self, _i: & $($m)? Ident, _role: IdentRole) {}
+            /// Visit a preprocessing token.
             fn visit_pp_token(&mut self, _t: & $($m)? PpToken) {}
+            /// Visit the opaque token list of an unparsed branch.
             fn visit_raw_tokens(&mut self, _t: & $($m)? Vec<Token>) {}
             /// Called before/after the items of each conditional branch.
             fn enter_branch(&mut self) {}
+            /// Leave a preprocessor branch after its contents are visited.
             fn leave_branch(&mut self) {}
             /// Called around blocks and other scopes (function bodies, loops).
             fn enter_scope(&mut self) {}
+            /// Leave a lexical scope after its contents are visited.
             fn leave_scope(&mut self) {}
         }
 
+        /// Default child traversal for the corresponding visitor hooks.
         pub mod $walk {
             use super::*;
 
+            /// Visit file-scope items in order.
             pub fn items<V: $Trait + ?Sized>(v: &mut V, items: & $($m)? Vec<ExternalItem>) {
                 for it in items { v.visit_external_item(it); }
             }
 
+            /// Visit the condition and body of every branch of a conditional group.
             pub fn conditional<V: $Trait + ?Sized, T>(
                 v: &mut V,
                 c: & $($m)? Conditional<T>,
@@ -96,6 +114,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit the operands of a conditional directive.
             pub fn cond_kind<V: $Trait + ?Sized>(v: &mut V, k: & $($m)? CondKind) {
                 match k {
                     CondKind::If(t) | CondKind::Elif(t) => for t in t { v.visit_pp_token(t) },
@@ -104,6 +123,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Dispatch a file-scope item to its children or visitor hook.
             pub fn external_item<V: $Trait + ?Sized>(v: &mut V, it: & $($m)? ExternalItem) {
                 match it {
                     ExternalItem::Directive(d) => v.visit_directive(d),
@@ -114,6 +134,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit names and tokens referenced by a directive.
             pub fn directive<V: $Trait + ?Sized>(v: &mut V, d: & $($m)? Directive) {
                 match & $($m)? d.kind {
                     DirectiveKind::Define { name, params, body } => {
@@ -129,6 +150,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit a function's signature and body.
             pub fn function<V: $Trait + ?Sized>(v: &mut V, f: & $($m)? FunctionDefinition) {
                 prototype_head(v, & $($m)? f.prototype);
                 v.enter_scope();
@@ -152,6 +174,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit qualifier operands in source order.
             pub fn qualifiers<V: $Trait + ?Sized>(v: &mut V, qs: & $($m)? Vec<Qualifier>) {
                 for q in qs {
                     match q {
@@ -167,11 +190,13 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit a qualified type.
             pub fn full_type<V: $Trait + ?Sized>(v: &mut V, t: & $($m)? FullType) {
                 qualifiers(v, & $($m)? t.qualifiers);
                 v.visit_type_specifier(& $($m)? t.ty);
             }
 
+            /// Visit the underlying type and array dimensions.
             pub fn type_specifier<V: $Trait + ?Sized>(v: &mut V, t: & $($m)? TypeSpecifier) {
                 match & $($m)? t.kind {
                     TypeKind::Builtin(_) => {}
@@ -184,6 +209,7 @@ macro_rules! visitor {
                 if let Some(a) = & $($m)? t.array { array(v, a) }
             }
 
+            /// Visit the contents of a struct or interface block.
             pub fn members<V: $Trait + ?Sized>(v: &mut V, ms: & $($m)? Vec<MemberItem>) {
                 for m in ms { member(v, m) }
             }
@@ -202,10 +228,12 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit the expressions in sized array dimensions.
             pub fn array<V: $Trait + ?Sized>(v: &mut V, a: & $($m)? ArraySpec) {
                 for d in & $($m)? a.dims { if let Some(e) = d { v.visit_expr(e) } }
             }
 
+            /// Visit an expression or every entry in an initializer list.
             pub fn initializer<V: $Trait + ?Sized>(v: &mut V, i: & $($m)? Initializer) {
                 match i {
                     Initializer::Expr(e) => v.visit_expr(e),
@@ -213,6 +241,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Traverse the components of a declaration.
             pub fn declaration<V: $Trait + ?Sized>(v: &mut V, d: & $($m)? Declaration) {
                 match & $($m)? d.kind {
                     DeclKind::Variables { ty, declarators } => {
@@ -248,6 +277,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Visit a block's statements within a lexical scope.
             pub fn block<V: $Trait + ?Sized>(v: &mut V, b: & $($m)? Block) {
                 v.enter_scope();
                 for s in & $($m)? b.stmts { v.visit_stmt(s) }
@@ -261,6 +291,7 @@ macro_rules! visitor {
                 v.leave_scope();
             }
 
+            /// Traverse a loop condition.
             pub fn condition<V: $Trait + ?Sized>(v: &mut V, c: & $($m)? Condition) {
                 match c {
                     Condition::Expr(e) => v.visit_expr(e),
@@ -272,6 +303,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Traverse the components of a statement.
             pub fn stmt<V: $Trait + ?Sized>(v: &mut V, s: & $($m)? Stmt) {
                 crate::grow(|| stmt_inner(v, s))
             }
@@ -315,6 +347,7 @@ macro_rules! visitor {
                 }
             }
 
+            /// Traverse the components of an expression.
             pub fn expr<V: $Trait + ?Sized>(v: &mut V, e: & $($m)? Expr) {
                 crate::grow(|| expr_inner(v, e))
             }

@@ -12,20 +12,27 @@
 //!   the same `f32`. No rounding is ever performed here.
 //! * Literals that cannot be classified are kept verbatim.
 
+/// Base used to spell an integer literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Radix {
+    /// Decimal (base ten).
     Dec,
+    /// Octal (base eight).
     Oct,
+    /// Hexadecimal (base sixteen).
     Hex,
 }
 
+/// An integer literal with its original spelling and decoded value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntLit {
     /// Original spelling.
     pub text: String,
     /// 32-bit pattern, or `None` if out of range.
     pub value: Option<u32>,
+    /// Whether the literal has an unsigned suffix.
     pub unsigned: bool,
+    /// Base of the original spelling.
     pub radix: Radix,
 }
 
@@ -33,21 +40,29 @@ pub struct IntLit {
 /// trailing zeros; zero is represented by empty `digits` and `exp == 0`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Decimal {
+    /// Significant decimal digits.
     pub digits: String,
+    /// Power of ten applied to the integer formed by the digits.
     pub exp: i64,
 }
 
+/// A floating-point literal with its original spelling and exact decimal form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FloatLit {
+    /// Original source spelling, including any suffix.
     pub text: String,
+    /// Exact decimal form when representable by this lexer.
     pub value: Option<Decimal>,
     /// `lf`/`LF` suffix.
     pub double: bool,
 }
 
+/// A classified numeric token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Number {
+    /// Integer literal.
     Int(IntLit),
+    /// Floating-point literal.
     Float(FloatLit),
 }
 
@@ -206,6 +221,7 @@ impl IntLit {
 }
 
 impl FloatLit {
+    /// Return the normalized value and precision key used for structural comparison.
     pub fn key(&self) -> String {
         match &self.value {
             Some(d) => format!("{}e{}{}", if d.digits.is_empty() { "0" } else { &d.digits }, d.exp, if self.double { "lf" } else { "" }),

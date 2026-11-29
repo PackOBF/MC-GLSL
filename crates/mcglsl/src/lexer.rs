@@ -19,6 +19,7 @@ pub const PUNCTUATORS: &[&str] = &[
     ";", ",", ".", "(", ")", "[", "]", "{", "}", "#",
 ];
 
+/// Token payload, including directives and recoverable lexical errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     /// Identifier or keyword (keywords are classified by the parser, because
@@ -28,16 +29,22 @@ pub enum Tok {
     Number(String),
     /// Quoted preprocessing token, including its delimiters and escape sequences.
     StringLiteral(String),
+    /// Quoted text lacking its closing quote.
     UnterminatedString(String),
+    /// A GLSL or preprocessing punctuator.
     Punct(&'static str),
+    /// An entire preprocessing directive line.
     Directive(Box<RawDirective>),
     /// Anything else (e.g. `'`, `@`, non-ASCII). Text preserved.
     Invalid(String),
 }
 
+/// A token with its source span and leading whitespace flag.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Token {
+    /// Token payload.
     pub tok: Tok,
+    /// Half-open byte range in the input.
     pub span: Span,
     /// Whether whitespace or a comment preceded this token on the same logical line
     /// (needed to distinguish `#define F(x)` from `#define F (x)`).
@@ -45,6 +52,7 @@ pub struct Token {
 }
 
 impl Token {
+    /// Return the token spelling, using the hash marker for a directive.
     pub fn text(&self) -> &str {
         match &self.tok {
             Tok::Ident(s) | Tok::Number(s) | Tok::StringLiteral(s) | Tok::UnterminatedString(s) | Tok::Invalid(s) => s,
@@ -52,9 +60,11 @@ impl Token {
             Tok::Directive(_) => "#",
         }
     }
+    /// Return whether this token is the specified punctuator.
     pub fn is_punct(&self, p: &str) -> bool {
         matches!(&self.tok, Tok::Punct(q) if *q == p)
     }
+    /// Return the identifier spelling if this token is an identifier.
     pub fn ident(&self) -> Option<&str> {
         match &self.tok {
             Tok::Ident(s) => Some(s),
@@ -68,14 +78,18 @@ impl Token {
 pub struct HeaderName {
     /// `<...>` (true) or `"..."` (false).
     pub angle: bool,
+    /// Header path without the surrounding delimiters.
     pub path: String,
+    /// Byte span of the header name.
     pub span: Span,
 }
 
+/// Lexed directive before its arguments are interpreted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawDirective {
     /// Directive name (`define`, `ifdef`, ...). Empty for the null directive `#`.
     pub name: String,
+    /// Byte range of the directive name.
     pub name_span: Span,
     /// Header name for `include`/`moj_import` when written as `<...>`/`"..."`.
     pub header: Option<HeaderName>,
@@ -88,9 +102,13 @@ pub struct RawDirective {
     pub span: Span,
 }
 
+/// Tokens and diagnostics produced by the lexer.
 pub struct LexOutput {
+    /// Tokens in source order.
     pub tokens: Vec<Token>,
+    /// Diagnostics accumulated while scanning the source.
     pub diagnostics: Vec<Diagnostic>,
+    /// Number of scanned comments.
     pub comment_count: usize,
     /// Spans of comments whose text contains `moj_import`/`include` after a `#`.
     /// Minecraft's textual import expander may act on such text.

@@ -1,6 +1,6 @@
 //! # mcglsl
 //!
-//! Parser, printer and minifier for Minecraft Java Edition GLSL shaders.
+//! Parser, printer, minifier and obfuscator for Minecraft Java Edition GLSL shaders.
 //!
 //! * [`parse`] turns GLSL source into a [`Shader`] (an AST) without
 //!   evaluating the preprocessor: every conditional branch is kept, imports
@@ -11,7 +11,7 @@
 //!   [`PrintStyle::Minified`] form. Both re-parse to the same normalized AST
 //!   ([`normalize()`]).
 //! * [`minify`] is `parse` + `print(Minified)`.
-//! * The `validation` feature adds [`validate()`], an explicit, opt-in
+//! * The `validation` feature adds `validate`, an explicit, opt-in
 //!   post-parse semantic check.
 //! * [`obfuscate_group`] / [`obfuscate()`] transform parsed shaders for the
 //!   smallest output (scope-aware renaming coordinated across includes and
@@ -19,13 +19,22 @@
 //!   the minified printer.
 //!
 //! ```
-//! use mcglsl::{parse, print, ParseOptions, PrintStyle};
-//! let src = "#version 150\nuniform float x; // comment\nvoid main() { gl_FragColor = vec4(x * (1.0 + 2.0)); }\n";
-//! let shader = parse(src, &ParseOptions::default()).unwrap();
-//! assert_eq!(
-//!     print(&shader, PrintStyle::Minified),
-//!     "#version 150\nuniform float x;void main(){gl_FragColor=vec4(x*(1.+2.));}"
-//! );
+//! use mcglsl::{minify, normalize, obfuscate, parse, print, ObfuscateOptions, ParseOptions, PrintStyle, Profile};
+//!
+//! let source = "#version 150\nout vec4 color;\nvoid main() { float brightness = 0.5; color = vec4(brightness); }";
+//! let options = ParseOptions::for_path("example.fsh");
+//! let mut shader = parse(source, &options)?;
+//! let pretty = print(&shader, PrintStyle::Pretty);
+//! let compact = minify(source, &options)?;
+//! assert_eq!(normalize(&shader), normalize(&parse(&pretty, &options)?));
+//! assert_eq!(normalize(&shader), normalize(&parse(&compact, &options)?));
+//!
+//! let stats = obfuscate(&mut shader, &ObfuscateOptions::for_profile(Profile::Conservative))
+//!     .map_err(|diagnostic| diagnostic.to_string())?;
+//! let obfuscated = print(&shader, PrintStyle::Minified);
+//! assert!(stats.renamed_identifiers > 0);
+//! assert!(obfuscated.len() < compact.len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 pub mod ast;
@@ -76,9 +85,13 @@ use std::str::FromStr;
 /// Shader pipeline stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShaderStage {
+    /// Vertex processing stage.
     Vertex,
+    /// Fragment shading stage.
     Fragment,
+    /// Geometry processing stage.
     Geometry,
+    /// Compute stage.
     Compute,
 }
 
@@ -95,6 +108,7 @@ impl ShaderStage {
         })
     }
 
+    /// Lowercase stage name used in diagnostics and reports.
     pub fn as_str(self) -> &'static str {
         match self {
             ShaderStage::Vertex => "vertex",
@@ -115,6 +129,7 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    /// Infer the stage from a recognized file extension, or treat the file as an include.
     pub fn from_path(path: &str) -> SourceKind {
         match ShaderStage::from_path(path) {
             Some(s) => SourceKind::Stage(s),
@@ -152,6 +167,7 @@ impl fmt::Display for McVersion {
 pub struct ParseOptions {
     /// File path used in diagnostics (and to infer `kind` with [`ParseOptions::for_path`]).
     pub path: Option<String>,
+    /// Whether the input is a complete stage or a shared include.
     pub kind: SourceKind,
     /// Minecraft version (informational for parsing; used by include resolution
     /// and later passes).
@@ -186,9 +202,13 @@ impl ParseOptions {
 /// A parsed shader source file (stage or include fragment).
 #[derive(Clone, Debug)]
 pub struct Shader {
+    /// File-scope items in source order.
     pub items: Vec<ast::ExternalItem>,
+    /// Source path or resource id used in diagnostics.
     pub path: Option<String>,
+    /// Stage or shared include classification.
     pub kind: SourceKind,
+    /// Minecraft version attached by the caller, when known.
     pub minecraft: Option<McVersion>,
     /// GLSL version used for keyword classification (from `#version` or the default).
     pub glsl_version: u32,
@@ -216,6 +236,7 @@ impl Shader {
         self.next_id
     }
 
+    /// Locate a byte span within the original shader source.
     pub fn locate(&self, span: Span) -> Location {
         diag::Locator { path: self.path.as_deref(), index: &self.line_index }.locate(span)
     }

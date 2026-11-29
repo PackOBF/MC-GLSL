@@ -16,35 +16,49 @@ use mcglsl::{normalize, parse, print, Diagnostic, McVersion, ParseOptions, Print
 use serde_json::{json, Value};
 
 const USAGE: &str = "\
-mcglsl — Minecraft GLSL parser / printer / minifier
+mcglsl — Minecraft GLSL parser / printer / minifier / obfuscator
 
 USAGE:
   mcglsl parse <file> [--mc-version V] [--json] [--ast]
-  mcglsl print <file> [--style pretty|minified] [-o <out>] [--mc-version V]
-  mcglsl minify <file> [-o <out>] [--mc-version V]
+                                              (--ast writes the normalized AST after any diagnostics on stdout)
+  mcglsl print <file> [--style pretty|minified] [-o <out>] [--mc-version V] [--force] [--json]
+                                              (defaults to pretty; --json formats parse errors)
+  mcglsl minify <file> [-o <out>] [--mc-version V] [--force] [--json] [--style pretty|minified]
+                                              (defaults to minified; --json formats parse errors)
   mcglsl obfuscate <file|dir> [--mc-version V] [--profile conservative|balanced|aggressive]
                   [--data DIR] [--map map.json] [-o <out>] [--force]
                   [--transforms +name,-name,...] [--name-order alphabetic|text-frequency]
                   [--preserve NAME,...]
-                                              (a file is obfuscated together with the whole
-                                               shaders/ tree around it, so includes resolve)
-  mcglsl expand <stage> --root <dir-containing-shaders/> [--mc-version V] [--define K[=V]]...
-                                              (Minecraft-style import expansion + define injection)
-  mcglsl validate <file> [--version V [--context ID|--pack DIR]] [--json]
-                                              (requires --features validation)
-  mcglsl spirv-sem <a.spvasm> <b.spvasm>      (development: semantic SPIR-V comparison, see spirv_sem.rs)
+                                              (balanced by default; --data defaults to data/minecraft;
+                                               a file under shaders/ is processed with its surrounding tree;
+                                               directory input requires -o <out-dir>)
+  mcglsl expand <stage> --root <dir-containing-shaders> [--mc-version V] [--define K[=V]]...
+                [-o <out>] [--force]
+                                              (expand imports and inject defines)
+  mcglsl validate <file> [--version V [--context ID|--pack DIR] [--data DIR] [--corpus DIR]] [--json]
+                                              (--mc-version is an alias; requires the validation feature)
+  mcglsl spirv-sem <a.spvasm> <b.spvasm> [-o]
+                                              (compare spirv-dis --raw-id listings; exit 0 if equal, 1 if
+                                               different, 2 if inconclusive; -o writes .sem files on differences)
   mcglsl process-pack <pack-dir> <out-dir> [--style pretty|minified] [--mc-version V] [--force]
-                      [--obfuscate [--profile P] [--data DIR] [--map map.json]]
+                      [--obfuscate [--profile P] [--data DIR] [--map map.json]
+                       [--transforms +name,-name,...] [--name-order alphabetic|text-frequency]
+                       [--preserve NAME,...]]
+                                              (defaults to minified; --obfuscate emits minified obfuscated shaders)
   mcglsl corpus [--corpus DIR] [--data DIR] [--out DIR] [--reports DIR] [--no-compiler]
-                [--glslang PATH] [--jobs N] [--only VERSION]
+                [--glslang PATH] [--jobs N] [--only VERSION] [--transforms +name,-name,...]
   mcglsl report-diff <old.json> <new.json>
-  mcglsl obf-experiment [--corpus DIR] [--data DIR] --base SPEC --variant SPEC [--variant SPEC]...
+  mcglsl obf-experiment [--corpus DIR] [--data DIR] [--base SPEC] [--variant SPEC]...
                                               (compare obfuscation option sets over the corpus;
-                                               SPEC = profile[:switches], e.g. balanced:-remove_braces)
-  mcglsl size <files...>                      (raw and libdeflate raw-DEFLATE level-12 sizes)
+                                               base defaults to balanced; SPEC = profile[:switches],
+                                               e.g. balanced:-remove_braces)
+  mcglsl size <files...>                      (raw and libdeflate raw-DEFLATE level-12 sizes;
+                                               the compressed column is zero without the deflate feature)
 
-Output files are never written over inputs; `-o` refuses to overwrite
-existing files unless --force is given.";
+Shader output defaults to stdout for print, minify, expand and single-file
+obfuscate. These commands require --force to replace an existing -o file.
+Use a separate directory for pack and corpus outputs and a fresh path for
+each rename map.";
 
 pub struct Args {
     pub pos: Vec<String>,

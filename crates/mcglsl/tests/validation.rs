@@ -3,7 +3,7 @@ use std::path::Path;
 use mcglsl::{parse, ParseOptions};
 
 fn fixtures() -> Vec<std::path::PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/glsl/semantic_invalid");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/glsl/semantic-invalid");
     let mut fixtures: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -49,7 +49,8 @@ mod enabled {
         };
         for file in fixtures() {
             let fs = std::fs::read_to_string(&file).unwrap();
-            if !fs.contains("// expect-") {
+            // First-line expectations belong to the standalone checks in handcrafted.rs.
+            if fs.starts_with("// expect-validation: ") || !fs.contains("// expect-") {
                 continue;
             }
             let fid = file.to_str().unwrap();
