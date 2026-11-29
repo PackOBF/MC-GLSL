@@ -22,15 +22,35 @@ row in either metric.
 | 8 | `drop_include_version`; compound assignment back in Aggressive (verified by optimized SPIR-V) | 486194 / 239497 | 435054 / 228974 | 391223 / 216537 | 333091 / 200995 | 0 | `corpus-obfuscation-v3.json` |
 | 9 | per-site retry of rejected `merge_declarations` / `remove_braces` | 486194 / 239497 | 435054 / 228974 | 390859 / 216528 | 332841 / 200990 | 0 | `corpus-obfuscation-v4.json` |
 | 10 | correctness review fixes (`docs/REVIEW.md` items 1–11) | 486194 / 239497 | 435054 / 228974 | 390859 / 216528 | 332841 / 200990 | 0 (no per-file change in any metric) | `corpus-post-review.json` |
+| 11 | type inference; `constructor_int_literals` (B, A), `constructor_swizzles`, `fold_constants` (A) as a second guard layer; dead-code reachability by resolved symbols | 486194 / 239497 | 435054 / 228974 | 389605 / 215961 | 331490 / 200328 | 0 | `corpus-typed-step1.json` |
+| 12 | `inline_locals` (A): single-use locals, adjacent user-call initializers, literal-valued locals; layer-2 brace/declaration cleanup | 486194 / 239497 | 435054 / 228974 | 389605 / 215961 | 328194 / 198686 | 0 | `corpus-typed-step2.json` |
+| 13 | `swizzle_sets` (B, A), `declaration_compound` (A); `return_ternary`, `drop_else` implemented but opt-in | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 328126 / 198514 | 0 | — |
+| 14 | `inline_global_constants` (A): file-private literal `const`s | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 | `corpus-typed-v1.json` |
 
-Current savings (rows 9 and 10, identical):
+Current savings (row 14):
 
 | Output | Raw | vs original | vs minified | DEFLATE | vs original | vs minified |
 |---|---|---|---|---|---|---|
 | minified | 486194 | −16.8% | — | 239497 | −11.2% | — |
 | Conservative | 435054 | −25.6% | −10.5% | 228974 | −15.1% | −4.4% |
-| Balanced | 390859 | −33.1% | −19.6% | 216528 | −19.7% | −9.6% |
-| Aggressive | 332841 | −43.1% | −31.5% | 200990 | −25.5% | −16.1% |
+| Balanced | 389605 | −33.3% | −19.9% | 215821 | −20.0% | −9.9% |
+| Aggressive | 327570 | −44.0% | −32.6% | 198272 | −26.5% | −17.2% |
+
+Rows 11–14 against row 10 (`mcglsl report-diff
+reports/baseline/corpus-post-review.json reports/corpus.json`): Balanced
+−1254 / −707, Aggressive −5271 / −2718, no file larger in either metric for
+any output. Per-pass contributions (ablations with `obf-experiment`, each vs
+the full profile) are in `docs/ARCHITECTURE.md` ("Transformations"). The
+second guard layer measures each type-directed pass against the complete
+printer on top of the first layer's result, so it cannot regress a file.
+
+SPIR-V (glslang, all 1,243 contexts): Conservative and Balanced
+byte-identical in every context. Aggressive: 261 identical, 45 identical
+after `spirv-opt -O`, 20 after canonical ids (declaration order only), 917
+equal under the semantic comparison (inlining reorders pure instructions;
+`crates/mcglsl-cli/src/spirv_sem.rs`), 0 different. The two opt-in passes
+(`return_ternary`, `drop_else`) produce ~580 contexts whose control-flow
+graph differs, which none of these levels can confirm; they stay off.
 
 No file is larger than its minified version in either metric for any
 profile, and each profile is no larger than the previous one per file.

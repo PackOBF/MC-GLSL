@@ -42,6 +42,9 @@ pub mod print;
 pub mod resolve;
 pub mod symbols;
 pub mod transform;
+pub mod types;
+pub mod simplify;
+pub mod inline;
 pub mod visit;
 
 /// Run `f` with enough stack, growing it on the heap if needed. Used at every

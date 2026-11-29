@@ -5,6 +5,7 @@ mod measure;
 mod experiment;
 mod obf;
 mod report;
+mod spirv_sem;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,6 +29,7 @@ USAGE:
   mcglsl expand <stage> --root <dir-containing-shaders/> [--mc-version V] [--define K[=V]]...
                                               (Minecraft-style import expansion + define injection)
   mcglsl validate <file> [--json]             (requires --features validation)
+  mcglsl spirv-sem <a.spvasm> <b.spvasm>      (development: semantic SPIR-V comparison, see spirv_sem.rs)
   mcglsl process-pack <pack-dir> <out-dir> [--style pretty|minified] [--mc-version V] [--force]
                       [--obfuscate [--profile P] [--data DIR] [--map map.json]]
   mcglsl corpus [--corpus DIR] [--data DIR] [--out DIR] [--reports DIR] [--no-compiler]
@@ -550,6 +552,26 @@ fn cmd_size(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `mcglsl spirv-sem a.spvasm b.spvasm`: compare two `spirv-dis --raw-id`
+/// listings with the semantic rendering used by the corpus harness (exit 0
+/// if equal, 1 otherwise; `-o` writes the renderings next to the inputs).
+fn cmd_spirv_sem(args: &Args) -> Result<ExitCode, String> {
+    let [_, a, b] = &args.pos[..] else { return Err("usage: mcglsl spirv-sem <a.spvasm> <b.spvasm>".into()) };
+    let ra = spirv_sem::render(&std::fs::read_to_string(a).map_err(|e| format!("{a}: {e}"))?);
+    let rb = spirv_sem::render(&std::fs::read_to_string(b).map_err(|e| format!("{b}: {e}"))?);
+    if ra == rb {
+        println!("equal");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        if args.has("-o") {
+            let _ = std::fs::write(format!("{a}.sem"), &ra);
+            let _ = std::fs::write(format!("{b}.sem"), &rb);
+        }
+        println!("different");
+        Ok(ExitCode::from(1))
+    }
+}
+
 fn main() -> ExitCode {
     let args = Args::parse(std::env::args().skip(1).collect());
     let r = match args.pos.first().map(String::as_str) {
@@ -564,6 +586,7 @@ fn main() -> ExitCode {
         Some("report-diff") => report::diff(&args),
         Some("size") => cmd_size(&args),
         Some("obf-experiment") => experiment::run(&args),
+        Some("spirv-sem") => cmd_spirv_sem(&args),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

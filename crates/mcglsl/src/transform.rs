@@ -51,11 +51,20 @@ pub struct TransformOptions {
     pub drop_default_namespace: bool,
     pub drop_include_version: bool,
     pub remove_unused: bool,
+    pub fold_constants: bool,
+    pub constructor_swizzles: bool,
+    pub constructor_int_literals: bool,
+    pub inline_locals: bool,
+    pub return_ternary: bool,
+    pub swizzle_sets: bool,
+    pub declaration_compound: bool,
+    pub drop_else: bool,
+    pub inline_global_constants: bool,
 }
 
 impl TransformOptions {
     /// Names accepted by [`TransformOptions::set`].
-    pub const NAMES: [&'static str; 7] = [
+    pub const NAMES: [&'static str; 16] = [
         "merge_declarations",
         "remove_braces",
         "compound_assignment",
@@ -63,6 +72,15 @@ impl TransformOptions {
         "drop_default_namespace",
         "drop_include_version",
         "remove_unused",
+        "fold_constants",
+        "constructor_swizzles",
+        "constructor_int_literals",
+        "inline_locals",
+        "return_ternary",
+        "swizzle_sets",
+        "declaration_compound",
+        "drop_else",
+        "inline_global_constants",
     ];
 
     /// Enable or disable one transformation by name.
@@ -75,6 +93,15 @@ impl TransformOptions {
             "drop_default_namespace" => &mut self.drop_default_namespace,
             "drop_include_version" => &mut self.drop_include_version,
             "remove_unused" => &mut self.remove_unused,
+            "fold_constants" => &mut self.fold_constants,
+            "constructor_swizzles" => &mut self.constructor_swizzles,
+            "constructor_int_literals" => &mut self.constructor_int_literals,
+            "inline_locals" => &mut self.inline_locals,
+            "return_ternary" => &mut self.return_ternary,
+            "swizzle_sets" => &mut self.swizzle_sets,
+            "declaration_compound" => &mut self.declaration_compound,
+            "drop_else" => &mut self.drop_else,
+            "inline_global_constants" => &mut self.inline_global_constants,
             _ => return Err(format!("unknown transformation `{name}` (known: {})", Self::NAMES.join(", "))),
         };
         *f = on;
@@ -89,6 +116,15 @@ impl TransformOptions {
         drop_default_namespace: false,
         drop_include_version: false,
         remove_unused: false,
+        fold_constants: false,
+        constructor_swizzles: false,
+        constructor_int_literals: false,
+        inline_locals: false,
+        return_ternary: false,
+        swizzle_sets: false,
+        declaration_compound: false,
+        drop_else: false,
+        inline_global_constants: false,
     };
 
     pub fn for_profile(p: Profile) -> TransformOptions {
@@ -102,6 +138,18 @@ impl TransformOptions {
                 drop_default_namespace: true,
                 drop_include_version: true,
                 remove_unused: false,
+                fold_constants: false,
+                constructor_swizzles: false,
+                // Byte-identical SPIR-V on the whole corpus (the compiler
+                // folds the constructor to the same constant).
+                constructor_int_literals: true,
+                inline_locals: false,
+                return_ternary: false,
+                // Byte-identical SPIR-V on the whole corpus.
+                swizzle_sets: true,
+                declaration_compound: false,
+                drop_else: false,
+                inline_global_constants: false,
             },
             // `compound_assignment`: equivalent by the GLSL spec; glslang
             // emits its loads in a different order, so only the optimized
@@ -114,6 +162,21 @@ impl TransformOptions {
                 drop_default_namespace: true,
                 drop_include_version: true,
                 remove_unused: true,
+                fold_constants: true,
+                constructor_swizzles: true,
+                constructor_int_literals: true,
+                inline_locals: true,
+                // Opt-in: glslang lowers early returns through spirv-opt's
+                // merge-return wrapper, the `?:` as a plain selection, so
+                // equivalence cannot be checked mechanically (see
+                // docs/ARCHITECTURE.md).
+                return_ternary: false,
+                swizzle_sets: true,
+                declaration_compound: true,
+                // Opt-in for the same reason as `return_ternary`: the
+                // control-flow graph glslang emits changes shape.
+                drop_else: false,
+                inline_global_constants: true,
             },
         }
     }
@@ -129,6 +192,17 @@ pub struct PassContext<'a> {
     /// live code of any unit containing the file references.
     pub dead: &'a std::collections::HashSet<String>,
     pub macros: &'a std::collections::HashSet<String>,
+    /// Global declarations of the units containing the file (for type inference).
+    pub env: &'a crate::types::TypeEnv,
+    /// Spellings occurring in directive tokens (macro bodies, conditions)
+    /// or raw branches of the units containing the file: a macro can read
+    /// or write any variable of such a spelling.
+    pub pinned: &'a std::collections::HashSet<String>,
+    /// Spellings of the file that no other file of any unit containing it
+    /// mentions (empty if the file is in no unit).
+    pub private: &'a std::collections::HashSet<String>,
+    /// Names the caller asked to preserve.
+    pub preserve: &'a std::collections::HashSet<String>,
 }
 
 type Pass = fn(&mut Shader, &PassContext) -> usize;
@@ -157,16 +231,79 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
     if t.merge_declarations {
         v.push(("merge_declarations", |s, _| merge_declarations(s)));
     }
+    // Second layer (see `is_layer2`), in this order.
+    if t.inline_locals {
+        v.push(("inline_locals", |s, c| crate::inline::inline_locals(s, c.env, c.macros, c.pinned, &mut Sites::all())));
+    }
+    if t.inline_global_constants {
+        v.push(("inline_global_constants", |s, c| crate::inline::inline_global_constants(s, c.env, c.macros, c.pinned, c.private, c.preserve, &mut Sites::all())));
+    }
+    if t.return_ternary {
+        v.push(("return_ternary", |s, c| crate::simplify::return_ternary(s, c.env, c.macros, &mut Sites::all())));
+    }
+    if t.declaration_compound {
+        v.push(("declaration_compound", |s, c| crate::simplify::declaration_compound(s, c.env, c.macros, c.pinned, &mut Sites::all())));
+    }
+    if t.drop_else {
+        v.push(("drop_else", |s, c| crate::simplify::drop_else(s, c.macros, &mut Sites::all())));
+    }
+    // The structural layer-1 passes again, on what the passes above produced
+    // (an inlined declaration can leave a one-statement block or two
+    // adjacent declarations of one type).
+    if t.inline_locals || t.return_ternary || t.declaration_compound || t.drop_else || t.inline_global_constants {
+        if t.remove_braces {
+            v.push(("cleanup_braces", |s, c| remove_braces_checked(s, &mut Sites::all(), c.macros)));
+        }
+        if t.merge_declarations {
+            v.push(("cleanup_declarations", |s, _| merge_declarations(s)));
+        }
+    }
+    if t.constructor_swizzles {
+        v.push(("constructor_swizzles", |s, c| constructor_swizzles_sites(s, &mut Sites::all(), c)));
+    }
+    if t.constructor_int_literals {
+        v.push(("constructor_int_literals", |s, c| crate::simplify::constructor_int_literals(s, c.macros, &mut Sites::all())));
+    }
+    if t.fold_constants {
+        v.push(("fold_constants", |s, _| crate::simplify::fold_constants(s, &mut Sites::all())));
+    }
+    if t.swizzle_sets {
+        // Two candidates: every swizzle as `xyzw`, then as `rgba` (each kept
+        // only if it shrinks the file further).
+        v.push(("swizzle_sets", |s, c| {
+            let types = crate::types::infer(s, c.env);
+            crate::simplify::swizzle_sets(s, &types, c.macros, "x", &mut Sites::all())
+        }));
+        v.push(("swizzle_sets_rgba", |s, c| {
+            let types = crate::types::infer(s, c.env);
+            crate::simplify::swizzle_sets(s, &types, c.macros, "r", &mut Sites::all())
+        }));
+    }
     v
 }
 
-type SitePass = fn(&mut Shader, &mut Sites, &std::collections::HashSet<String>) -> usize;
+type SitePass = fn(&mut Shader, &mut Sites, &PassContext) -> usize;
+
+fn constructor_swizzles_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
+    let types = crate::types::infer(s, c.env);
+    crate::simplify::constructor_swizzles(s, &types, c.macros, sites)
+}
 
 /// Passes that can be applied one rewrite site at a time.
 fn site_pass(name: &str) -> Option<SitePass> {
     match name {
         "merge_declarations" => Some(|s, sites, _| merge_declarations_sites(s, sites)),
-        "remove_braces" => Some(remove_braces_checked),
+        "remove_braces" => Some(|s, sites, c| remove_braces_checked(s, sites, c.macros)),
+        "fold_constants" => Some(|s, sites, _| crate::simplify::fold_constants(s, sites)),
+        "constructor_swizzles" => Some(constructor_swizzles_sites),
+        "constructor_int_literals" => Some(|s, sites, c| crate::simplify::constructor_int_literals(s, c.macros, sites)),
+        "inline_locals" => Some(|s, sites, c| crate::inline::inline_locals(s, c.env, c.macros, c.pinned, sites)),
+        "return_ternary" => Some(|s, sites, c| crate::simplify::return_ternary(s, c.env, c.macros, sites)),
+        "cleanup_braces" => Some(|s, sites, c| remove_braces_checked(s, sites, c.macros)),
+        "declaration_compound" => Some(|s, sites, c| crate::simplify::declaration_compound(s, c.env, c.macros, c.pinned, sites)),
+        "drop_else" => Some(|s, sites, c| crate::simplify::drop_else(s, c.macros, sites)),
+        "inline_global_constants" => Some(|s, sites, c| crate::inline::inline_global_constants(s, c.env, c.macros, c.pinned, c.private, c.preserve, sites)),
+        "cleanup_declarations" => Some(|s, sites, _| merge_declarations_sites(s, sites)),
         _ => None,
     }
 }
@@ -186,6 +323,10 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
     let removable = removable_versions(group);
     let mut macros = group.macro_names_per_file();
     for names in &mut macros { names.extend(ext.defines.iter().cloned()); }
+    let envs = crate::types::TypeEnv::for_group(group, &macros);
+    let pinned = pinned_per_file(group);
+    let private = private_per_file(group);
+    let preserve: std::collections::HashSet<String> = opts.preserve.iter().cloned().collect();
     let dead = if opts.transforms.remove_unused { dead_definitions(group, opts, ext, &macros) } else { vec![Default::default(); group.files.len()] };
     // Measure with the first printer layer (literal-spelling guard); later
     // printer layers are applied on top of the chosen AST and only ever
@@ -213,10 +354,10 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         if file.shader.uses_line_macro || protected.contains(&f) {
             continue;
         }
-        let ctx = PassContext { minecraft: mc.as_ref(), version_removable: removable[f], dead: &dead[f], macros: &macros[f] };
+        let ctx = PassContext { minecraft: mc.as_ref(), version_removable: removable[f], dead: &dead[f], macros: &macros[f], env: &envs[f], pinned: &pinned[f], private: &private[f], preserve: &preserve };
         let mut base = measure(&file.shader);
         let mut rejected = Vec::new();
-        for (name, pass) in &ps {
+        for (name, pass) in ps.iter().filter(|(n, _)| !is_layer2(n)) {
             let mut cand = file.shader.clone();
             let n = pass(&mut cand, &ctx);
             if n == 0 {
@@ -235,33 +376,107 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         // each that does not grow either metric of the complete printer.
         // This layer runs after every all-at-once decision, so it can only
         // shrink the final output.
-        for name in rejected {
-            let Some(sites) = site_pass(name) else {
-                stats.files[f].rejected_transforms.push(name);
+        let mut fbase = measure_final(&file.shader);
+        retry_sites(file, &ctx, rejected, &mut fbase, &measure_final, &mut stats.files[f]);
+        // Second layer: the type-directed passes, each guarded against the
+        // complete printer on top of the first layer's result, so they can
+        // never make a file larger than the first layer alone.
+        let mut rejected = Vec::new();
+        for (name, pass) in ps.iter().filter(|(n, _)| is_layer2(n)) {
+            let mut cand = file.shader.clone();
+            let n = pass(&mut cand, &ctx);
+            if n == 0 {
                 continue;
-            };
-            let (mut k, mut kept) = (0, 0);
-            let mut fbase = measure_final(&file.shader);
-            loop {
-                let mut cand = file.shader.clone();
-                if sites(&mut cand, &mut Sites::one(k), &macros[f]) == 0 {
-                    break;
-                }
-                let c = measure_final(&cand);
-                if c.0 <= fbase.0 && c.1 <= fbase.1 && c != fbase {
-                    // The kept site disappears; the same index now names the next one.
-                    file.shader = cand;
-                    fbase = c;
-                    kept += 1;
-                } else {
-                    k += 1;
-                }
             }
-            if kept > 0 {
-                stats.files[f].transforms.push((name, kept));
+            let c = measure_final(&cand);
+            if c.0 <= fbase.0 && c.1 <= fbase.1 && c != fbase {
+                file.shader = cand;
+                fbase = c;
+                stats.files[f].transforms.push((name, n));
             } else {
-                stats.files[f].rejected_transforms.push(name);
+                rejected.push(*name);
             }
+        }
+        retry_sites(file, &ctx, rejected, &mut fbase, &measure_final, &mut stats.files[f]);
+    }
+}
+
+/// Pinned spellings ([`crate::symbols::FileSymbols::pinned`]) of every file
+/// of every unit containing each file.
+fn pinned_per_file(group: &ShaderGroup) -> Vec<std::collections::HashSet<String>> {
+    let own: Vec<_> = group.files.iter().map(|f| crate::symbols::analyze(&f.shader).pinned).collect();
+    (0..group.files.len())
+        .map(|f| {
+            let mut out: std::collections::HashSet<String> = own[f].iter().cloned().collect();
+            for u in group.units.iter().filter(|u| u.files.contains(&f)) {
+                for &g in &u.files {
+                    out.extend(own[g].iter().cloned());
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Spellings of each file that no other file of any unit containing it
+/// mentions anywhere (identifiers, fields, directive and raw tokens).
+fn private_per_file(group: &ShaderGroup) -> Vec<std::collections::HashSet<String>> {
+    let names: Vec<_> = group.files.iter().map(|f| crate::symbols::analyze(&f.shader).all_names).collect();
+    (0..group.files.len())
+        .map(|f| {
+            let units: Vec<_> = group.units.iter().filter(|u| u.files.contains(&f)).collect();
+            if units.is_empty() {
+                return Default::default();
+            }
+            names[f].iter()
+                .filter(|n| units.iter().all(|u| u.files.iter().all(|&g| g == f || !names[g].contains(*n))))
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+/// Passes of the second guard layer (see [`run_group`]).
+fn is_layer2(name: &str) -> bool {
+    matches!(name, "fold_constants" | "constructor_swizzles" | "constructor_int_literals" | "inline_locals" | "return_ternary"
+        | "cleanup_braces" | "cleanup_declarations" | "declaration_compound" | "drop_else" | "inline_global_constants" | "swizzle_sets" | "swizzle_sets_rgba" | "reuse_locals")
+}
+
+/// Apply the sites of rejected passes one at a time, keeping each that does
+/// not grow either metric of `measure`.
+fn retry_sites(
+    file: &mut crate::GroupFile,
+    ctx: &PassContext,
+    rejected: Vec<&'static str>,
+    fbase: &mut (u64, u64),
+    measure: &dyn Fn(&Shader) -> (u64, u64),
+    stats: &mut crate::obfuscate::FileStats,
+) {
+    for name in rejected {
+        let Some(sites) = site_pass(name) else {
+            stats.rejected_transforms.push(name);
+            continue;
+        };
+        let (mut k, mut kept) = (0, 0);
+        loop {
+            let mut cand = file.shader.clone();
+            if sites(&mut cand, &mut Sites::one(k), ctx) == 0 {
+                break;
+            }
+            let c = measure(&cand);
+            if c.0 <= fbase.0 && c.1 <= fbase.1 && c != *fbase {
+                // The kept site disappears; the same index now names the next one.
+                file.shader = cand;
+                *fbase = c;
+                kept += 1;
+            } else {
+                k += 1;
+            }
+        }
+        if kept > 0 {
+            stats.transforms.push((name, kept));
+        } else {
+            stats.rejected_transforms.push(name);
         }
     }
 }
@@ -846,6 +1061,14 @@ fn placeholder() -> Expr {
 
 // --- braces ---------------------------------------------------------------------
 
+/// Names referenced inside a statement (variables, calls, types, directive
+/// and raw tokens).
+pub(crate) fn stmt_names(s: &Stmt) -> std::collections::HashSet<String> {
+    let mut refs = Refs(Default::default());
+    crate::visit::Visit::visit_stmt(&mut refs, s);
+    refs.0
+}
+
 fn removable_single(s: &Stmt, macros: &std::collections::HashSet<String>) -> bool {
     // A macro can expand to a declaration, multiple statements or an open if.
     let mut refs = Refs(Default::default());
@@ -901,7 +1124,7 @@ impl Sites {
         Sites { only: Some(i), next: 0, applied: 0 }
     }
     /// Called once per rewrite site, in traversal order: apply it?
-    fn take(&mut self) -> bool {
+    pub(crate) fn take(&mut self) -> bool {
         let i = self.next;
         self.next += 1;
         let ok = self.only.map_or(true, |o| o == i);

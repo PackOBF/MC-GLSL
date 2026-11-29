@@ -402,6 +402,8 @@ fn unused_definitions_are_removed_in_aggressive_only() {
     opts.rename_locals = false;
     opts.rename_globals = false;
     opts.rename_macros = false;
+    // This test is about dead code: keep the live constant as a declaration.
+    opts.transforms.inline_global_constants = false;
     let r = run_with(&files, Some("1.21.5"), &Externals::default(), &opts, &[]);
     let (u, s) = (&r.out["minecraft:shaders/include/u.glsl"], &r.out["minecraft:shaders/core/a.fsh"]);
     assert!(u.contains("usedByA") && !u.contains("usedByNobody") && !u.contains("usedTransitively"), "{u}");
@@ -562,4 +564,18 @@ fn dead_code_uses_resolved_symbols_not_spellings() {
     let src = "float g(){return 1.;}\nvoid main(){\n#ifdef X\nfloat g=2.;\n#endif\ngl_FragColor=vec4(g);}";
     let r = run_with(&[("x.fsh", src)], None, &Externals::default(), &ObfuscateOptions::for_profile(Profile::Aggressive), &[]);
     assert!(r.out["x.fsh"].contains("(){return 1.;}"), "{}", r.out["x.fsh"]);
+}
+
+#[test]
+fn locals_written_by_an_included_macro_are_not_inlined() {
+    // The include's macro body writes `counter`: the stage's literal-valued
+    // local must keep its declaration (its macro use is not an occurrence).
+    let inc = "#define BUMP counter++\n";
+    let a = "#version 150\n#moj_import <minecraft:bump.glsl>\nvoid main(){int counter=0;BUMP;float scale=2.;gl_Position=vec4(counter)*scale;}";
+    let files = [("minecraft:shaders/include/bump.glsl", inc), ("minecraft:shaders/core/a.vsh", a)];
+    let r = run_with(&files, Some("1.21.5"), &Externals::default(), &ObfuscateOptions::for_profile(Profile::Aggressive), &[]);
+    let out = &r.out["minecraft:shaders/core/a.vsh"];
+    assert!(out.contains("int counter=0;"), "{out}");
+    // The unrelated literal local is still inlined.
+    assert!(out.contains("*2.") && !out.contains("float"), "{out}");
 }

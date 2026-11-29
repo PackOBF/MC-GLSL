@@ -1,4 +1,9 @@
 //! Regression shaders whose original and transformed forms must produce the same SPIR-V.
+//!
+//! Minified, pretty and Conservative/Balanced output must give byte-identical
+//! optimized SPIR-V. Aggressive output changes structure (inlining moves
+//! pure instructions and declarations), so it may instead be equal under the
+//! corpus harness's semantic comparison (`mcglsl spirv-sem`).
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
 fn output(cmd: &mut Command) -> Vec<u8> {
@@ -13,6 +18,19 @@ fn module(dir: &Path, shader: &Path) -> Vec<u8> {
     output(Command::new("glslangValidator").args(["-G", "-S", "vert", "-g0", "--auto-map-bindings", "--auto-map-locations"]).arg(shader).arg("-o").arg(&spv));
     output(Command::new("spirv-opt").args(["-O", "--compact-ids"]).arg(spv).arg("-o").arg(&opt));
     fs::read(opt).unwrap()
+}
+
+fn semantic_equal(dir: &Path, cli: &str, a: &[u8], b: &[u8]) -> bool {
+    let mut listings = Vec::new();
+    for (name, m) in [("a", a), ("b", b)] {
+        let spv = dir.join(format!("{name}.opt.spv"));
+        fs::write(&spv, m).unwrap();
+        let text = output(Command::new("spirv-dis").args(["--raw-id", "--no-header"]).arg(&spv));
+        let path = dir.join(format!("{name}.spvasm"));
+        fs::write(&path, text).unwrap();
+        listings.push(path);
+    }
+    Command::new(cli).arg("spirv-sem").args(&listings).status().unwrap().success()
 }
 
 #[test]
@@ -40,7 +58,9 @@ fn review_compiler_and_fixed_points() {
                 assert_eq!(text, output(Command::new(cli).arg(mode[0]).arg(&p).args(&mode[1..])), "{f:?} {mode:?}");
             }
             if let Some(original) = &original {
-                assert!(original == &module(&dir, &p), "{f:?} {mode:?}\n{}", String::from_utf8_lossy(&text));
+                let new = module(&dir, &p);
+                let equal = original == &new || (mode[2] == "aggressive" && semantic_equal(&dir, cli, original, &new));
+                assert!(equal, "{f:?} {mode:?}\n{}", String::from_utf8_lossy(&text));
             }
         }
     }

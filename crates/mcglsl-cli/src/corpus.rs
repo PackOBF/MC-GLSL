@@ -161,6 +161,7 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
             if compiler && glslang_version.is_some() { Some(glslang.as_str()) } else { None },
             jobs,
             &externals,
+            args.get("--transforms"),
         )?);
     }
 
@@ -197,6 +198,7 @@ fn run_version(
     glslang: Option<&str>,
     jobs: usize,
     externals: &mcglsl::Externals,
+    switches: Option<&str>,
 ) -> Result<Value, String> {
     let mc: Option<McVersion> = vdir.parse().ok();
     let cost = obf::deflate_cost();
@@ -389,6 +391,9 @@ fn run_version(
         // (b) the full profile.
         let mut opts = ObfuscateOptions::for_profile(profile);
         opts.cost = Some(cost.clone());
+        if let Some(t) = switches {
+            crate::obf::apply_switches(&mut opts, t)?;
+        }
         let mut g = make_group(parsed_files.clone());
         let t0 = Instant::now();
         let stats = mcglsl::obfuscate_group(&mut g, &ext, &opts);
@@ -586,6 +591,62 @@ fn spirv_optimized(dir: &Path) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Canonical text of the optimized modules (after [`spirv_optimized`]):
+/// `spirv-opt --canonicalize-ids` assigns every id from the content that
+/// defines it, and the module-level declarations (types, constants,
+/// variables: everything before the first `OpFunction`) are compared as a
+/// sorted list, because their order in the binary carries no meaning (a
+/// definition may only refer to earlier ones, and canonical ids already
+/// encode what each refers to). Function bodies are compared in order.
+fn spirv_canonical(dir: &Path) -> Result<String, String> {
+    let mut out = String::new();
+    for st in ["vert", "frag"] {
+        let c = Command::new("spirv-opt")
+            .current_dir(dir)
+            .args(["--canonicalize-ids", &format!("{st}.opt.spv"), "-o", &format!("{st}.canon.spv")])
+            .output()
+            .map_err(|e| format!("spirv-opt: {e}"))?;
+        if !c.status.success() {
+            return Err(String::from_utf8_lossy(&c.stderr).into_owned());
+        }
+        let d = Command::new("spirv-dis")
+            .current_dir(dir)
+            .args(["--raw-id", "--no-header", &format!("{st}.canon.spv")])
+            .output()
+            .map_err(|e| format!("spirv-dis: {e}"))?;
+        if !d.status.success() {
+            return Err(String::from_utf8_lossy(&d.stderr).into_owned());
+        }
+        let text = String::from_utf8_lossy(&d.stdout).into_owned();
+        let split = text.find(" OpFunction ").map_or(text.len(), |i| text[..i].rfind('\n').map_or(0, |j| j + 1));
+        let mut globals: Vec<&str> = text[..split].lines().collect();
+        globals.sort_unstable();
+        out.push_str(&globals.join("\n"));
+        out.push_str("\n--\n");
+        out.push_str(&text[split..]);
+    }
+    Ok(out)
+}
+
+/// Semantic rendering of the optimized modules ([`crate::spirv_sem`]):
+/// insensitive to where pure instructions are placed.
+fn spirv_semantic(dir: &Path) -> Result<String, String> {
+    let mut out = String::new();
+    for st in ["vert", "frag"] {
+        let d = Command::new("spirv-dis")
+            .current_dir(dir)
+            .args(["--raw-id", "--no-header", &format!("{st}.opt.spv")])
+            .output()
+            .map_err(|e| format!("spirv-dis: {e}"))?;
+        if !d.status.success() {
+            return Err(String::from_utf8_lossy(&d.stderr).into_owned());
+        }
+        out.push_str(&crate::spirv_sem::render(&String::from_utf8_lossy(&d.stdout)));
+        out.push_str("\n--\n");
+    }
+    Ok(out)
+}
+
 fn compile(glslang: &str, dir: &Path, vert: &str, frag: &str, vulkan: bool) -> CompileOutcome {
     let mut args: Vec<&str> = Vec::new();
     if vulkan {
@@ -706,10 +767,34 @@ fn run_contexts(
                                     } else {
                                         None
                                     };
+                                    let canon_eq = if opt_eq == Some(false) {
+                                        match (spirv_canonical(&o.dir.join("spirv")), spirv_canonical(&m.dir.join("spirv"))) {
+                                            (Ok(a), Ok(b)) => Some(a == b),
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    let sem_eq = if canon_eq == Some(false) {
+                                        match (spirv_semantic(&o.dir.join("spirv")), spirv_semantic(&m.dir.join("spirv"))) {
+                                            (Ok(a), Ok(b)) => {
+                                                if a != b {
+                                                    let _ = std::fs::write(o.dir.join("spirv/semantic.txt"), &a);
+                                                    let _ = std::fs::write(m.dir.join("spirv/semantic.txt"), &b);
+                                                }
+                                                Some(a == b)
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     let status = match (o.ok, m.ok) {
                                         // Minified output must even keep glslang's intermediate tree.
                                         (true, true) if k == 1 && o.ir != m.ir => "ir_differs",
                                         (true, true) if spirv_eq == Some(false) && opt_eq == Some(true) => "pass_optimized",
+                                        (true, true) if spirv_eq == Some(false) && canon_eq == Some(true) => "pass_canonical",
+                                        (true, true) if spirv_eq == Some(false) && sem_eq == Some(true) => "pass_semantic",
                                         (true, true) if spirv_eq == Some(false) => "spirv_differs",
                                         (true, true) if spirv_eq.is_none() => "pass_compile_only",
                                         (true, true) => "pass",
@@ -717,7 +802,7 @@ fn run_contexts(
                                         (false, false) => "original_fails",
                                         (false, true) => "original_fails_variant_ok",
                                     };
-                                    if status != "pass" && status != "pass_optimized" {
+                                    if !matches!(status, "pass" | "pass_optimized" | "pass_canonical" | "pass_semantic") {
                                         any_bad = true;
                                         let _ = std::fs::write(m.dir.join("glslang.log"), &m.full);
                                     }
@@ -727,6 +812,8 @@ fn run_contexts(
                                         "ir_equal": o.ir == m.ir,
                                         "spirv_equal": spirv_eq,
                                         "spirv_optimized_equal": opt_eq,
+                                        "spirv_canonical_equal": canon_eq,
+                                        "spirv_semantic_equal": sem_eq,
                                         "log": if m.ok { Value::Null } else { json!(m.log) },
                                     })
                                 }
