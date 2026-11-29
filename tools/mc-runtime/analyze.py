@@ -182,6 +182,68 @@ def pixel_totals(pairs):
     }
 
 
+def snapshot_rechecks(runs, snapshots):
+    rechecks = {}
+    for name, snapshot in snapshots.items():
+        source = snapshot.get("source", {})
+        previous = source.get("previous_run")
+        if previous is None:
+            continue
+        versions = {}
+        for folder, variants in runs.items():
+            paths = source["changed_shader_paths"].get(folder)
+            if paths is None:
+                continue
+            run_name = name if paths else previous
+            title = variants.get(run_name, {})
+            previous_title = variants.get(previous, {})
+            trace = variants.get(f"trace-{run_name}", {})
+            world = variants.get(f"world-glowing-{run_name}", {})
+            evidence = title.get("coverage_evidence", {})
+            observed = set(evidence.get("stages", ())) | set(evidence.get("includes") or ())
+            probes = {}
+            for group in ("vertex", "fragment", "include"):
+                if (probe_run := variants.get(f"probe-{group}-{run_name}")) is None:
+                    continue
+                probe = probe_run.get("probe", {})
+                probe_paths = probe.get("observed", [])
+                old_name = f"probe-{group}-{previous}"
+                old_probe = variants.get(old_name, {}).get("probe", {})
+                probes[group] = {
+                    "status": probe_run["status"],
+                    "compiler_marker": probe.get("compiler_marker", False),
+                    "observed": probe_paths,
+                    "equal_to_previous": bool(probe_paths) and set(probe_paths) == set(old_probe.get("observed", [])),
+                    "diagnostics_vs_previous": compare(probe_run, variants.get(old_name), probe=True),
+                }
+            world_previous = variants.get(f"world-glowing-{previous}")
+            versions[folder] = {
+                "run": run_name,
+                "reused": not paths,
+                "changed_shaders": paths,
+                "title_status": title.get("status", "untested"),
+                "trace_status": trace.get("status", "untested"),
+                "mesa_capture_available": bool(trace.get("coverage", {}).get("stages")),
+                "coverage_vs_vanilla": title.get("coverage_comparison"),
+                "coverage_vs_previous": compare_coverage(
+                    evidence or {"runs": []}, previous_title.get("coverage_evidence", {"runs": []}),
+                ),
+                "changed_shaders_observed_at_title": sorted(observed.intersection(paths)),
+                "probes": probes,
+                "world_status": world.get("status", "untested"),
+                "diagnostics_vs_previous": {
+                    "title": compare(title, previous_title) if title and previous_title else None,
+                    "trace": compare(trace, variants.get(f"trace-{previous}")) if trace else None,
+                    "world": compare(world, world_previous) if world else None,
+                },
+                "screenshots": {label: pixel_totals(world.get("screenshots", {}).get(label, []))
+                                for label in ("vs_original", "vs_previous", "within_run")
+                                if paths or label != "vs_previous"},
+            }
+        rechecks[name] = versions
+    return rechecks
+
+
 def write_summary(reports: Path, folders):
     runs = {}
     snapshots = {}
@@ -257,12 +319,16 @@ def write_summary(reports: Path, folders):
                                 for pair in run.get("screenshots", {}).get(label, [])])
             for label in ("vs_original", "vs_minified", "vs_previous", "within_run")
         }
-    save_json(reports / "summary.json", {
+    rechecks = snapshot_rechecks(runs, snapshots)
+    summary = {
         "scenario": "title_screen", "scenarios": sorted(scenarios), "input_snapshots": snapshots,
         "title_trace_controls": {folder: results for folder, results in controls.items() if results},
         "glowing_screenshot_totals": glowing_totals, "versions": runs,
         "labeled_glowing_screenshot_totals": labeled_totals,
-    })
+    }
+    if rechecks:
+        summary["snapshot_rechecks"] = rechecks
+    save_json(reports / "summary.json", summary)
     lines = [
         "# Minecraft runtime tests",
         "",
@@ -322,7 +388,10 @@ def write_summary(reports: Path, folders):
             if name.startswith("obfuscated-"):
                 description += ", including the per-version rename maps"
             if source := snapshot.get("source"):
-                description += f", generated at commit `{source['commit']}`"
+                if source.get("working_tree") == "uncommitted":
+                    description += f", generated from an uncommitted working tree at HEAD `{source['commit']}`"
+                else:
+                    description += f", generated at commit `{source['commit']}`"
                 description += f". {sum(source['changed_files'].values())} files differed from the archived snapshot"
             lines.append(f"{description}. [SHA-256 manifest](../../{snapshot['sha256_manifest']})")
             if source and (other_changes := source.get("changed_other_than_import_spacing")) is not None:
@@ -355,6 +424,41 @@ def write_summary(reports: Path, folders):
         if (reports / "obfuscated-failures.md").is_file():
             lines.extend(["", "The runtime exceptions report records retries, vanilla controls and "
                           "the limits of the timing checks. [Runtime exceptions](obfuscated-failures.md)"])
+    if rechecks:
+        lines.extend([
+            "", "## Selective snapshot reruns", "",
+            "Rows marked reused point to the earlier runs for identical shader trees, including their vanilla screenshot comparisons. "
+            "Minified and Conservative shader trees matched their archived inputs across all 11 versions. "
+            "The earlier Minified and Conservative results were reused.", "",
+            "| Version | Variant | Changed shaders observed / changed | Title | Trace | Coverage vs vanilla / earlier snapshot | Glowing world | Exact vs vanilla | Exact vs earlier snapshot |",
+            "| --- | --- | ---: | --- | --- | --- | --- | ---: | ---: |",
+        ])
+        for folder in runs:
+            for name, versions in sorted(rechecks.items(), reverse=True):
+                if folder not in versions:
+                    continue
+                row = versions[folder]
+                version = runs[folder].get("original", {}).get("version", folder)
+                result = row["run"]
+                title = row["title_status"] + (" (reused)" if row["reused"] else "")
+                trace = row["trace_status"]
+                if not row["mesa_capture_available"]:
+                    trace += " (no Mesa capture)"
+                vanilla = (row["coverage_vs_vanilla"] or {}).get("status", "unavailable")
+                earlier = row["coverage_vs_previous"]["status"]
+                original_shots = row["screenshots"]["vs_original"]
+                prior_shots = row["screenshots"].get("vs_previous")
+                exact_original = f"{original_shots['exact']} / {original_shots['pairs']}" if original_shots["pairs"] else "—"
+                exact_prior = (f"{prior_shots['exact']} / {prior_shots['pairs']}"
+                               if prior_shots and prior_shots["pairs"] else "—")
+                observed = len(row["changed_shaders_observed_at_title"])
+                changed = len(row["changed_shaders"])
+                lines.append(
+                    f"| {version} | {name} | {observed} / {changed} | [{title}]({folder}/{result}/result.json) | "
+                    f"[{trace}]({folder}/trace-{result}/result.json) | {vanilla} / {earlier} | "
+                    f"[{row['world_status']}]({folder}/world-glowing-{result}/result.json) | "
+                    f"{exact_original} | {exact_prior} |"
+                )
     if scenarios.intersection({"world", "world-glowing"}):
         lines.extend([
             "",

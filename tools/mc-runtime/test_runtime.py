@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from analyze import IDLE, analyze, compare, compare_coverage, coverage_evidence
+from analyze import IDLE, analyze, compare, compare_coverage, coverage_evidence, snapshot_rechecks
 from pack import SHADER_PREFIX, build_pack, pack_metadata, version_id
 from run import collect_coverage, input_folder, probe_paths, run_client
 from world import WORLD_CAPTURED, WORLD_READY, pixel_diff, screenshot_evidence, write_scene
@@ -178,6 +178,30 @@ class RunnerTests(unittest.TestCase):
         }
         self.assertEqual(coverage_evidence(variants, "obfuscated-balanced-typed")["stages"], ["core/new.vsh"])
         self.assertEqual(coverage_evidence(variants, "obfuscated-balanced")["stages"], ["core/old.vsh"])
+
+    def test_snapshot_rechecks_reuse_only_unchanged_versions(self):
+        current, previous = "obfuscated-balanced-r3", "obfuscated-balanced-typed"
+        shader = "core/a.vsh"
+        title = {"status": "startup_pass", "diagnostics": [],
+                 "coverage_evidence": {"runs": ["trace"], "stages": [shader], "includes": None}}
+        snapshots = {current: {"source": {
+            "previous_run": previous,
+            "changed_shader_paths": {"changed": [shader], "unchanged": [], "pending": [shader]},
+        }}}
+        runs = {
+            "changed": {current: title, previous: title},
+            "unchanged": {previous: title},
+            "pending": {previous: title},
+            "outside_snapshot": {previous: title},
+        }
+        rows = snapshot_rechecks(runs, snapshots)[current]
+        self.assertEqual(rows["changed"]["changed_shaders_observed_at_title"], [shader])
+        self.assertEqual(rows["changed"]["coverage_vs_previous"]["status"], "equal")
+        self.assertTrue(rows["unchanged"]["reused"])
+        self.assertEqual(rows["unchanged"]["run"], previous)
+        self.assertFalse(rows["pending"]["reused"])
+        self.assertEqual(rows["pending"]["title_status"], "untested")
+        self.assertNotIn("outside_snapshot", rows)
 
     def test_glowing_scene_writes_modern_worldgen_and_datapack(self):
         with TemporaryDirectory() as workspace:

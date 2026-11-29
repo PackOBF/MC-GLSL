@@ -79,6 +79,34 @@ Run from the repository root with the cached clients and `onboardAccessibility:f
 
 The all-version trace command returns nonzero on Vulkan 26.3 because there is no Mesa capture. Check the separate probe and exact-byte results in the summary.
 
+## Rerun the third size round
+
+The R3 snapshots came from the uncommitted working tree at HEAD `dd0037b9fd435a1039bafe57d8df6c361108c89d`. Balanced changed 28 shaders and Aggressive changed 21 relative to their typed snapshots. Only the affected versions need new runtime evidence. These commands compare glowing-world frames against vanilla and the corresponding typed variant.
+
+    export JAVA_TOOL_OPTIONS='-Xmx2g -XX:ActiveProcessorCount=4'
+    export LP_NUM_THREADS=2
+    run=(python3 -B tools/mc-runtime/run.py --headless --cached --no-summary --label r3)
+    common=(--version 1.21.6 --version 1.21.7 --version 1.21.9 --version 1.21.11
+            --version 26.1 --version 26.2 --version 26.3)
+    for profile in balanced aggressive; do
+      variant="obfuscated-$profile"
+      snapshot="$variant-r3-2026-11-29"
+      input="out/runtime-packs/inputs/$snapshot"
+      (cd "$input" && sha256sum --check --quiet "../$snapshot.sha256") || break
+      versions=("${common[@]}")
+      if [[ $profile == balanced ]]; then versions+=(--version 1.21.1); fi
+      args=(--variant "$variant" --input "$input")
+      "${run[@]}" "${args[@]}" --timeout 75 "${versions[@]}"
+      "${run[@]}" "${args[@]}" --timeout 75 --trace "${versions[@]}"
+      for group in vertex fragment include; do
+        "${run[@]}" "${args[@]}" --timeout 75 --version 26.3 --probe-group "$group"
+      done
+      "${run[@]}" "${args[@]}" --timeout 105 --world --glowing --previous-label typed "${versions[@]}"
+    done
+    python3 -B tools/mc-runtime/run.py --summarize
+
+Use a cached client with `onboardAccessibility:false` in its isolated options. The trace command exits nonzero on 26.3 because its Vulkan renderer cannot produce Mesa OpenGL dumps. Use the three separate probes for coverage. The summary lists the versions whose typed results were reused.
+
 ## Rerun the recorded obfuscated snapshots
 
 Run from the repository root with the installed cache. Each snapshot contains 11 per-version trees and the corresponding rename maps. Run the exact-byte and instrumented tests separately.

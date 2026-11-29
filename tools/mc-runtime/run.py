@@ -221,6 +221,8 @@ def run_variant(args, work, folder):
                 previous = None
                 if args.label:
                     previous_name = f"trace-{args.variant}" if args.trace else args.variant
+                    if args.previous_label:
+                        previous_name += f"-{args.previous_label}"
                     previous = REPORTS / folder / f"{args.world_scene}-{previous_name}" / "screenshots"
                 result["screenshots"] = screenshot_evidence(frames, baseline, minified, previous)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -267,6 +269,7 @@ def main():
     parser.add_argument("--version", action="append", help="version ID or corpus folder, repeatable; defaults to all")
     parser.add_argument("--variant", choices=VARIANTS, default="original")
     parser.add_argument("--label", help="suffix for transformed run artifacts, preserving earlier runs")
+    parser.add_argument("--previous-label", help="compare world screenshots against this earlier run label")
     parser.add_argument("--input", help="shader or corpus output directory; supports {version} and {id} placeholders")
     parser.add_argument("--work-dir", type=Path, default=PACKS / ".launcher", help="dedicated launcher and client cache")
     parser.add_argument("--timeout", type=float, default=540, help="seconds per run, including installation")
@@ -300,6 +303,9 @@ def main():
         parser.error("--label requires a transformed variant and lowercase alphanumeric segments")
     if args.label and f"{args.variant}-{args.label}" in VARIANTS:
         parser.error("--label conflicts with an existing variant name")
+    if args.previous_label and (not args.world or not args.label or args.label == args.previous_label
+                                or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.previous_label)):
+        parser.error("--previous-label requires --world and a distinct, lowercase alphanumeric run label")
     if args.world and (not args.headless or not args.cached or args.probe or args.probe_group):
         parser.error("--world requires --headless and --cached and supports --trace")
     if args.world and not shutil.which("ffmpeg"):
