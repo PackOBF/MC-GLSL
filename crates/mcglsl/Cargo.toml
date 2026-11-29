@@ -1,0 +1,18 @@
+[package]
+name = "mcglsl"
+description = "Parser, printer, minifier and (future) obfuscator for Minecraft Java Edition GLSL shaders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Opt-in post-parse semantic validation. Never run implicitly.
+validation = []
+
+[dependencies]
+# Grows the stack on demand for deeply nested (possibly adversarial) input.
+stacker = "0.1"
+
+[dev-dependencies]

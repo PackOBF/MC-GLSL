@@ -1,0 +1,114 @@
+{
+  "manifest_url": "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+  "versions": {
+    "1.21.1": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/dfd8a7b2515a97eeea2c32af7645bc7794911eec/1.21.1.json",
+      "client_sha1": "30c73b1c5da787909b2f73340419fdf13b9def88",
+      "pack_version": {
+        "resource": 34,
+        "data": 48
+      },
+      "java_major": 21
+    },
+    "1.21.2": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/152f5a94b6300eafa001a7d72ee17d4e1edef685/1.21.2.json",
+      "client_sha1": "c7ac2d0d86f4ca416cab9064ff8a281852ad0c7b",
+      "pack_version": {
+        "resource": 42,
+        "data": 57
+      },
+      "java_major": 21
+    },
+    "1.21.4": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/bc751a219238bf1acdf4ca82b77bc5b19e6fc60b/1.21.4.json",
+      "client_sha1": "a7e5a6024bfd3cd614625aa05629adf760020304",
+      "pack_version": {
+        "resource": 46,
+        "data": 61
+      },
+      "java_major": 21
+    },
+    "1.21.5": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/ba6b1560f374644944d17e9b15dbc234df4819df/1.21.5.json",
+      "client_sha1": "b88808bbb3da8d9f453694b5d8f74a3396f1a533",
+      "pack_version": {
+        "resource": 55,
+        "data": 71
+      },
+      "java_major": 21
+    },
+    "1.21.6": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/f8d4e4edd5a74ab64e293ddf96b3b31e5011b8ef/1.21.6.json",
+      "client_sha1": "740a125b83dd3447feaa3c5e891ead7fbb21ae28",
+      "pack_version": {
+        "resource": 63,
+        "data": 80
+      },
+      "java_major": 21
+    },
+    "1.21.7": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/ed7218d53c8769d42202a904e82871b204c208aa/1.21.7.json",
+      "client_sha1": "a2db1ea98c37b2d00c83f6867fb8bb581a593e07",
+      "pack_version": {
+        "resource": 64,
+        "data": 81
+      },
+      "java_major": 21
+    },
+    "1.21.9": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/a3c310f2479e1ec6ebcb698dcf6b63b171d7e540/1.21.9.json",
+      "client_sha1": "ce92fd8d1b2460c41ceda07ae7b3fe863a80d045",
+      "pack_version": {
+        "resource_major": 69,
+        "resource_minor": 0,
+        "data_major": 88,
+        "data_minor": 0
+      },
+      "java_major": 21
+    },
+    "1.21.11": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/956b9b8bbce1d125e058b3f9a813f3fd448f1793/1.21.11.json",
+      "client_sha1": "ba2df812c2d12e0219c489c4cd9a5e1f0760f5bd",
+      "pack_version": {
+        "resource_major": 75,
+        "resource_minor": 0,
+        "data_major": 94,
+        "data_minor": 1
+      },
+      "java_major": 21
+    },
+    "26.1": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/b8f6498ca1d64b8bdec8f9fa2c639b910121e574/26.1.json",
+      "client_sha1": "191771837687b766537a8c4607cb6fad79c533a1",
+      "pack_version": {
+        "resource_major": 84,
+        "resource_minor": 0,
+        "data_major": 101,
+        "data_minor": 1
+      },
+      "java_major": 25
+    },
+    "26.2": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/dac648b20a6ee96e94654edc70c44738031e432e/26.2.json",
+      "client_sha1": "2dc72797acbc1b63fc16a11c4ac393605f453754",
+      "pack_version": {
+        "resource_major": 88,
+        "resource_minor": 0,
+        "data_major": 107,
+        "data_minor": 1
+      },
+      "java_major": 25
+    },
+    "26.3": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/daeed026145a189ff7234dcd8ed5b916dc18fa9b/26.3.json",
+      "client_sha1": "e877b6a07acd633fb3bb475002175cec036e7b87",
+      "pack_version": {
+        "resource_major": 97,
+        "resource_minor": 1,
+        "data_major": 121,
+        "data_minor": 0
+      },
+      "java_major": 25
+    }
+  }
+}

@@ -1,0 +1,21 @@
+old: versions 11 | files 1006 (929 stages, 77 includes) | contexts 1243
+     parsed 1006/1006 | pretty eq 1006 idem 1006 | minified eq 1006 idem 1006
+     original 584503 B / 269758 B deflate | pretty 563178 / 258809 | minified 486194 / 239497
+     compile: {"pass":1243} | failures 0
+     obfuscated conservative: 435054 B / 228974 B deflate (vs minified -51140 / -10523) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1243}
+     obfuscated balanced: 390859 B / 216528 B deflate (vs minified -95335 / -22969) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1243}
+     obfuscated aggressive: 332841 B / 200990 B deflate (vs minified -153353 / -38507) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1225,"pass_optimized":18}
+new: versions 11 | files 1006 (929 stages, 77 includes) | contexts 1243
+     parsed 1006/1006 | pretty eq 1006 idem 1006 | minified eq 1006 idem 1006
+     original 584503 B / 269758 B deflate | pretty 563178 / 258809 | minified 486194 / 239497
+     compile: {"pass":1243} | failures 0
+     obfuscated conservative: 435054 B / 228974 B deflate (vs minified -51140 / -10523) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1243}
+     obfuscated balanced: 390859 B / 216528 B deflate (vs minified -95335 / -22969) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1243}
+     obfuscated aggressive: 332841 B / 200990 B deflate (vs minified -153353 / -38507) | reparse 1006/1006 idem 1006 | rename-only units eq 929/929 | size regressions 0 | compile {"pass":1225,"pass_optimized":18}
+
+
+minified total delta: raw +0 B, deflate +0 B
+obfuscated aggressive total delta: raw +0 B, deflate +0 B, 0 file(s) larger
+obfuscated balanced total delta: raw +0 B, deflate +0 B, 0 file(s) larger
+obfuscated conservative total delta: raw +0 B, deflate +0 B, 0 file(s) larger
+0 regression(s)

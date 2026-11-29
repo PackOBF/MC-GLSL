@@ -1,0 +1,13 @@
+/target
+# Generated shader output and packs (regenerate with `mcglsl corpus` / tools/mc-runtime)
+/out/
+# Bulky per-run artifacts: logs, screenshots, Mesa captures, attempts
+/reports/runtime/*/
+/reports/baseline/
+__pycache__/
+.venv/
+.minecraft/
+# Sandbox artifacts
+/.agents/
+/.aws/
+/.codex/
