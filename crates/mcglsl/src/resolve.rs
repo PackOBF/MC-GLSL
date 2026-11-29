@@ -369,7 +369,7 @@ fn expand_imports_impl(
                     let out = a + line.len();
                     let next = SourceSegment { out, file: root_id.to_string(), file_offset: b, chain: Vec::new() };
                     let i = segments.partition_point(|s| s.out < out);
-                    if segments.get(i).map_or(true, |s| s.out != out) {
+                    if segments.get(i).is_none_or(|s| s.out != out) {
                         segments.insert(i, next);
                     }
                 }

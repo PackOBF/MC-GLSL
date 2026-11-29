@@ -57,7 +57,7 @@ MCGLSL_FUZZ_ITERS=100000 cargo test --release -p mcglsl --test property
 ./target/release/mcglsl print shader.fsh --style pretty
 ./target/release/mcglsl parse shader.fsh --json        # machine-readable diagnostics
 ./target/release/mcglsl parse shader.fsh --ast         # normalized AST dump
-./target/release/mcglsl process-pack <pack> <out> [--style pretty|minified] [--mc-version V]
+./target/release/mcglsl process-pack <pack> <out> [--style pretty|minified] [--mc-version V] [--vanilla-dir DIR] [--assume-complete]
 ./target/release/mcglsl expand <stage> --root <dir containing shaders/> --mc-version 1.21.4 --define ALPHA_CUTOUT=0.1
 ./target/release/mcglsl obfuscate vanilla-shaders/vanilla/v1-21-5 --mc-version 1.21.5 --profile balanced -o out/x --map out/x.map.json
 ./target/release/mcglsl obfuscate path/to/shaders/core/entity.fsh --mc-version 1.21.5   # whole tree as context, one file out
@@ -84,6 +84,14 @@ for `original`, `minified` and `obfuscated-<profile>` (with `spirv/`), and
 (obfuscation failures included: reparse, idempotence, per-file size
 regression vs minified, changed symbol bindings, glslang regressions, SPIR-V
 differences).
+
+### Resource-pack processing
+
+`process-pack` treats the input as an override layer. It uses `--mc-version` when supplied and can infer the version from `pack.mcmeta` when the format identifies a single inventoried release. Matching vanilla shaders under `vanilla-shaders/vanilla/<version>/shaders/` supply fallback import and macro context. `--vanilla-dir` selects an explicit version directory containing `shaders/`. Overrides take precedence at the same resource ID. The output contains only resources from the input pack, including its metadata and other assets.
+
+In this mode, includes and any files used as imports are copied byte for byte, preserving shared definitions, source locations, and include `#version` directives for unseen importers. Stages are copied when their import closure is unresolved, contains opaque preprocessing, uses an unknown or mismatched import dialect, or may resolve differently through a declared pack overlay. A parse failure is also copied and reported. Stages with resolved imports can be printed, but their translation units are excluded from coordinated AST changes. The obfuscator protects varying and fragment output names, macro names, and structure fields even under Aggressive. Unmodified shaders can keep referencing those names, including the other half of a partially overridden stage pair.
+
+`--assume-complete` uses the input tree as a closed set. It restores previous pack-wide printing and, with `--obfuscate`, allows the selected profile to coordinate eligible shared renames and structural changes across files. Use it when the pack supplies all affected cooperating files and they will be deployed together. A vanilla stage outside the pack may still call an original include function that a closed-set pass renames or removes.
 
 ## Lexing
 
@@ -135,12 +143,30 @@ Recursive descent over the token vector, following the GLSL 4.60 grammar.
 * Errors: lexical, syntactic, preprocessing, unsupported, minecraft
   categories with line/column/span. At file scope the parser recovers at the
   next `;`/`}`/directive and reports up to 50 errors.
-* Robustness: no panics on any input (fuzzed); recursion is stack-safe
-  (`stacker::maybe_grow` at every recursion point in parser, printer,
-  normalizer and visitors), nesting is limited to 1000 levels, operator
-  chains to 4000 operands.
+* Recursion uses `stacker::maybe_grow` in the parser, printer, normalizer,
+  and visitors. Nesting is limited to 1,000 levels and operator chains to
+  4,000 operands.
 * Parsing never validates semantics: e.g. `void main(){ break; }`,
   `int x = vec4(1);` parse fine (tests in `tests/diagnostics.rs`).
+
+### Resource limits and mutation tests
+
+| Operation | Bounds |
+| --- | --- |
+| Lexing | 4 MiB of input and 100,000 tokens per source, including directive operands |
+| Public import expansion | 4 MiB of combined source including the root, 1,024 import lookups, and a configured nesting limit of 32 by default, capped at 64 |
+| Validation preprocessing | 1,025 file visits including the root, 64 include levels, 500,000 tokens of macro expansion work, 64 levels of macro argument and expansion depth, 256 macro parameters, and 128 levels of `#if` expression depth |
+| Validation byte budgets | Separate 4 MiB bounds for combined input, preprocessed output, and cumulative token pasting, with a 64 KiB limit per paste |
+
+The lexer reports `source-size-limit` or `token-count-limit`. Public import expansion reports `include-size-limit`, `include-count-limit`, or `include-depth`. Validation reports `include-depth` as a preprocessing error and can report other exhausted preprocessing budgets as `validation-incomplete`. Validation also lexes each source and reparses the preprocessed result under the lexer and parser limits.
+
+`robustness.rs` covers fixed boundary cases and `property.rs` generates deterministic expressions, statements, token sequences, mutations of 26.3 corpus sources, and import graphs. The `validation` feature enables additional checks against the validator. A longer run uses four source generators at 200,000 inputs each and builds a graph in each import dialect for every graph iteration.
+
+```sh
+cargo test --release -p mcglsl --features validation --test robustness --test property
+MCGLSL_FUZZ_ITERS=200000 MCGLSL_INCLUDE_FUZZ_ITERS=7500 \
+  cargo test --release -p mcglsl --features validation --test property -- --nocapture
+```
 
 ## AST
 

@@ -38,7 +38,7 @@ fn positional(d: &Decimal, keep_lead0: bool, keep_dot0: bool) -> String {
     let n = d.digits.len() as i64;
     let mut s = if d.exp >= 0 {
         let mut s = d.digits.clone();
-        s.extend(std::iter::repeat('0').take(d.exp as usize));
+        s.extend(std::iter::repeat_n('0', d.exp as usize));
         s.push('.');
         if keep_dot0 {
             s.push('0');
@@ -50,7 +50,7 @@ fn positional(d: &Decimal, keep_lead0: bool, keep_dot0: bool) -> String {
             format!("{}.{}", &d.digits[..k as usize], &d.digits[k as usize..])
         } else {
             let mut s = String::from(".");
-            s.extend(std::iter::repeat('0').take((-k) as usize));
+            s.extend(std::iter::repeat_n('0', (-k) as usize));
             s.push_str(&d.digits);
             s
         }

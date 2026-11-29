@@ -252,7 +252,7 @@ pub fn shortest_decimal(d: &Decimal) -> String {
     if d.exp >= 0 {
         if d.exp <= 64 {
             let mut s = digits.clone();
-            s.extend(std::iter::repeat('0').take(d.exp as usize));
+            s.extend(std::iter::repeat_n('0', d.exp as usize));
             s.push('.');
             positional = Some(s);
         }
@@ -262,7 +262,7 @@ pub fn shortest_decimal(d: &Decimal) -> String {
             positional = Some(format!("{}.{}", &digits[..k as usize], &digits[k as usize..]));
         } else if -k <= 64 {
             let mut s = String::from(".");
-            s.extend(std::iter::repeat('0').take((-k) as usize));
+            s.extend(std::iter::repeat_n('0', (-k) as usize));
             s.push_str(digits);
             positional = Some(s);
         }

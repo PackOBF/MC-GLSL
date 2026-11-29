@@ -139,10 +139,9 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
     for vdir in &versions {
         eprintln!("== {vdir}");
         version_reports.push(run_version(
-            &corpus.join(vdir),
             vdir,
+            (&corpus, &out_dir),
             &data_dir,
-            &out_dir.join(vdir),
             if compiler && glslang_version.is_some() { Some(glslang.as_str()) } else { None },
             jobs,
             &externals,
@@ -176,15 +175,16 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
 }
 
 fn run_version(
-    vpath: &Path,
     vdir: &str,
+    (corpus, out_dir): (&Path, &Path),
     data_dir: &Path,
-    out: &Path,
     glslang: Option<&str>,
     jobs: usize,
     externals: &mcglsl::Externals,
     switches: Option<&str>,
 ) -> Result<Value, String> {
+    let vpath = corpus.join(vdir);
+    let out = &out_dir.join(vdir);
     let mc: Option<McVersion> = vdir.parse().ok();
     let cost = obf::deflate_cost();
     let guarded = |sh: &Shader| mcglsl::print_minified_with_cost(sh, &*cost).0;
@@ -247,7 +247,7 @@ fn run_version(
     }
     let macro_names = std::sync::Arc::new(macro_names);
     for f in &files {
-        let rel = f.strip_prefix(vpath).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = f.strip_prefix(&vpath).unwrap().to_string_lossy().replace('\\', "/");
         let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
         let id = format!("minecraft:{rel}");
         orig_sources.insert(id.clone(), src.clone());

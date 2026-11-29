@@ -174,11 +174,13 @@ def run_variant(args, work, folder):
         result["pack_version"] = VERSIONS[version]["pack_version"]
         vanilla = CORPUS / folder / "shaders"
         files = build_pack(
-            version, source, pack, baseline=vanilla, probe=args.probe,
+            version, source, pack, baseline=None if args.overlay else vanilla, probe=args.probe,
             probe_suffix=PROBE_GROUPS.get(args.probe_group), trace=args.trace,
         )
         stages = [name for name in files if name.endswith((".vsh", ".fsh"))]
         includes = [name for name in files if name.endswith(".glsl")]
+        if args.overlay:
+            result["overlay"] = True
         result.update(
             pack=path_label(pack), pack_sha256=file_sha256(pack),
             packed_stages=stages, packed_includes=includes,
@@ -255,8 +257,10 @@ def run_variant(args, work, folder):
     print(f"{result['version']} {variant}: {result['status']} ({path_label(log)})", flush=True)
     if args.probe or args.probe_group:
         return result.get("probe", {}).get("compiler_marker", False)
-    if args.trace and not result.get("coverage", {}).get("stages"):
-        return False
+    if args.trace:
+        coverage = result.get("coverage", {})
+        if not (coverage.get("stages") or (args.overlay and coverage.get("includes"))):
+            return False
     if "comparison" in result:
         comparison = result["comparison"]
         if comparison["baseline_status"] not in STARTUP_OK or comparison["new_diagnostics"]:
@@ -271,6 +275,7 @@ def main():
     parser.add_argument("--label", help="suffix for transformed run artifacts, preserving earlier runs")
     parser.add_argument("--previous-label", help="compare world screenshots against this earlier run label")
     parser.add_argument("--input", help="shader or corpus output directory; supports {version} and {id} placeholders")
+    parser.add_argument("--overlay", action="store_true", help="ship only supplied shader resources over the client's vanilla assets")
     parser.add_argument("--work-dir", type=Path, default=PACKS / ".launcher", help="dedicated launcher and client cache")
     parser.add_argument("--timeout", type=float, default=540, help="seconds per run, including installation")
     parser.add_argument("--headless", action="store_true", help="use Linux Xvfb and software OpenGL")
@@ -299,6 +304,8 @@ def main():
         parser.error("transformed variants require --input")
     if args.variant == "original" and args.input:
         parser.error("original baseline, trace and probe runs use the vanilla corpus")
+    if args.overlay and not args.input:
+        parser.error("--overlay requires --input")
     if args.label and (args.variant == "original" or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.label)):
         parser.error("--label requires a transformed variant and lowercase alphanumeric segments")
     if args.label and f"{args.variant}-{args.label}" in VARIANTS:

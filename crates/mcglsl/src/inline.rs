@@ -204,7 +204,7 @@ impl Visit for Hazard<'_> {
     }
     fn visit_expr(&mut self, e: &Expr) {
         let writes = |x: &Expr| {
-            lvalue_root_ident(x).map_or(true, |r| {
+            lvalue_root_ident(x).is_none_or(|r| {
                 self.reads.contains(&r.name)
                     || (self.memory && self.global && !self.locals.contains(&r.id) && self.memory_names.contains(&r.name))
             })

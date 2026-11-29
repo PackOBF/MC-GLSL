@@ -213,7 +213,7 @@ fn exhaustive(paths: &[BranchPath], at: &BranchPath, shape: &[(u32, bool)]) -> b
     let mut by_cond: HashMap<u32, Vec<u32>> = HashMap::new();
     for p in paths {
         let Some((last, prefix)) = p.split_last() else { continue };
-        if prefix.len() <= at.len() && at[..prefix.len()] == *prefix && at.get(prefix.len()).map_or(true, |a| a.0 != last.0) {
+        if prefix.len() <= at.len() && at[..prefix.len()] == *prefix && at.get(prefix.len()).is_none_or(|a| a.0 != last.0) {
             by_cond.entry(last.0).or_default().push(last.1);
         }
     }

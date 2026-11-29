@@ -635,7 +635,7 @@ fn removable_def(it: &ExternalItem, macros: &std::collections::HashSet<String>) 
             if !private || !matches!(ty.ty.kind, TypeKind::Builtin(_)) {
                 return vec![];
             }
-            declarators.iter().filter(|d| d.init.as_ref().map_or(true, |i| !init_has_effects(i, macros))).map(|d| d.name.name.clone()).collect()
+            declarators.iter().filter(|d| d.init.as_ref().is_none_or(|i| !init_has_effects(i, macros))).map(|d| d.name.name.clone()).collect()
         }
         _ => vec![],
     }
@@ -1193,7 +1193,7 @@ impl Sites {
     pub(crate) fn take(&mut self) -> bool {
         let i = self.next;
         self.next += 1;
-        let ok = self.only.map_or(true, |o| o == i);
+        let ok = self.only.is_none_or(|o| o == i);
         self.applied += ok as usize;
         ok
     }
