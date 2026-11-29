@@ -22,7 +22,7 @@ crates/mcglsl/             library (no required runtime deps except `stacker`)
   src/normalize.rs         canonical AST dump used for equivalence checks (also the `.ast` files)
   src/visit.rs             Visit / VisitMut traits with scope and branch hooks
   src/resolve.rs           IncludeResolver trait, FsResolver, MemoryResolver, Minecraft import expansion
-  src/validate.rs          feature `validation`: opt-in semantic checks
+  src/validate/            feature `validation`: opt-in semantic checks
   src/group.rs             ShaderGroup: related files, translation units (import closure), stage pairings
   src/symbols.rs           per-file scope analysis and symbol resolution
   src/obfuscate.rs         identities, preservation rules, name allocation, renaming, canonical check
@@ -309,15 +309,63 @@ Measured decisions (corpus, all versions):
 
 The size history across implementation changes is in `docs/SIZE_HISTORY.md`.
 
-## Validation (feature `validation`)
+## Validation: supported checks and limitations
 
-`validate(&shader, &ValidationOptions)`; never called by parse/print/minify.
-Checks: `break`/`continue`/`case` placement, `discard` outside fragment
-stages, `return` value vs `void`, duplicate parameters, and (opt-in, needs
-the include context in `extra_declared`) undeclared identifiers. No type
-checking, overload resolution or interface matching yet. The corpus harness
-records validation results separately when built with the feature
-(`cargo run --release -p mcglsl-cli --features validation -- corpus`).
+Build with `--features mcglsl-cli/validation` for CLI validation or enable
+the library's `validation` feature directly. Parsing, printing, minification
+and obfuscation are independent of validation.
+
+- `validate(&shader, &options)` checks the parsed AST without requiring
+  `main`. Use `check_undeclared` to enable undeclared variable checks and
+  `extra_declared` for externally supplied names with unknown types.
+  Files with conditionals, macro definitions or imports require a compilation
+  context to get a semantic verdict.
+- `validate_stage` and `validate_pipeline` accept parsed stages, the source
+  text they were parsed from, and a named `ValidationContext` with the
+  Minecraft version, device backend, define set and caller-supplied
+  `IncludeResolver`. A context checks one variant. The CLI loads the
+  inventories in `data/minecraft` and checks each pipeline define set with
+  the backend's fixed definitions and every combination of its conditional
+  device flags. Import and macro diagnostics identify the variant and retain
+  source locations and expansion context.
+- `mcglsl validate shader.fsh --version 26.3 --context ID --json` checks the
+  input as the stage of the selected inventory entry. It loads the paired
+  stage and includes from the matching vanilla corpus. Use `--pack DIR`
+  instead of `--context` to use all matching inventory entries, with the
+  given resource pack taking precedence over vanilla. A stage without an
+  inventory entry is checked with the backend defaults. The CLI returns
+  exit status 1 for errors and 2 for incomplete validation or a disabled feature.
+
+| Area | Checks | Limits |
+|---|---|---|
+| Types and scopes | Assignments, initializer expressions and lists, unary and binary operators, scalar Boolean conditions, returns, redeclarations, unknown members, invalid swizzles and writes to read-only variables | Checks use provable types. Unmodeled opaque types, anonymous or shadowed struct types, extension semantics and portions of GLSL ES can leave expressions unknown. |
+| Calls | Undeclared functions, user overloads, modeled desktop built-in overloads, constructor arity and component types, writable output arguments | Built-ins cover common math, vector, matrix, bit, and texture functions. Extension overloads, double-precision built-in overloads and ambiguous overload ranking have limited coverage. |
+| Constants and versions | Constant indices into sized arrays, vectors and matrices, and availability of selected types, built-ins, literals, blocks and initializer lists | Index evaluation covers integer literals, known constants and a small arithmetic subset. General constant folding, implementation limits and specialization constants are outside its scope. |
+| Stage rules | Missing or malformed `main` in context validation, loop and switch jumps, invalid `discard`, duplicate parameters | The validator checks explicit return statements. It does not prove that every control-flow path returns. |
+| Linking | Statically used fragment inputs without a vertex output, incompatible types, interpolation where required by older desktop GLSL or RenderPearl, and uniform blocks with differing packing, matrix order or member declarations | Legacy paths primarily match by name. RenderPearl matches explicit locations. Complex location ranges, component layouts, interface blocks and exact driver buffer layouts have limited coverage. |
+| Minecraft | Unresolved imports, configured attributes and resources missing from the declarations, and resource kind or type mismatches | Binding discrepancies are warnings because the inventory does not establish which declarations survive reflection. Attribute types and legacy uniform counts are absent from the inventory. |
+
+Legacy imports expand before conditionals through 26.2. Starting with 26.3,
+the validator resolves `#include` in active branches and uses the
+RenderPearl linkage rules on either backend. Known object-like and
+function-like macros expand before semantic checks. A variant with
+implementation-dependent preprocessing, such as unknown driver macros,
+compiler-dependent integer evaluation or observable source-location macros,
+can return `validation-incomplete`. These variants are reported separately.
+The checker follows the relevant desktop language rules in the
+[Khronos GLSL 1.50 specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.50.pdf)
+and the [GLSL 4.60 specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.html).
+
+The validation-enabled corpus records pipeline verdicts for the original,
+pretty, minified and all three obfuscation profiles separately from parsing
+and glslang compilation. The report correlates validation with glslang
+where the compiler harness checks the same define variant. Standalone
+includes and unreferenced stages have no pipeline verdict. The negative
+fixtures in `tests/glsl/semantic_invalid` parse in both feature configurations
+and are cross-checked with glslangValidator when present. glslang 16.6.0
+accepts the GLSL 150 cross-stage interpolation mismatch that the validator
+reports under the older desktop rules. Mesa 26.3.1 rejected that fixture
+in a separate EGL/OpenGL link check.
 
 ## Obfuscation
 
@@ -685,7 +733,7 @@ reproductions, fixes and regression tests, is in
   around one operand) are rejected with `unsupported/directive-in-construct`.
   Conditional branches that only make sense together (one opening a brace,
   another closing it) degrade to raw branches and usually fail later.
-* Macros are not expanded. Code that only parses after expansion (e.g. a
+* The source-preserving parser keeps macros unexpanded. Code that only parses after expansion (e.g. a
   macro that expands to `{` or to half a declaration) is rejected.
 * Comments are dropped. A comment containing `#moj_import`/`#include` text
   triggers a `minecraft/directive-in-comment` warning because Minecraft's

@@ -84,21 +84,6 @@ fn check_style(
     }
 }
 
-/// Optional validation of the original and the minified file, recorded
-/// separately from parsing. Undeclared-identifier checks are off because a
-/// single file lacks its include context.
-#[cfg(feature = "validation")]
-fn validation_json(sh: &mcglsl::Shader, min: &str, opts: &ParseOptions) -> Value {
-    let vo = mcglsl::ValidationOptions::default();
-    let orig: Vec<Value> = mcglsl::validate(sh, &vo).iter().map(diag_json).collect();
-    let minified: Option<usize> = parse(min, opts).ok().map(|m| mcglsl::validate(&m, &vo).len());
-    json!({"enabled": true, "original_errors": orig.len(), "minified_errors": minified, "original": orig})
-}
-
-#[cfg(not(feature = "validation"))]
-fn validation_json(_sh: &mcglsl::Shader, _min: &str, _opts: &ParseOptions) -> Value {
-    json!({"enabled": false})
-}
 
 fn style_json(r: &StyleResult) -> Value {
     json!({
@@ -213,6 +198,8 @@ fn run_version(
     // id -> source, for both variants (used by compile checks)
     let mut orig_sources = HashMap::new();
     let mut min_sources = HashMap::new();
+    #[cfg(feature = "validation")]
+    let mut pretty_sources = HashMap::new();
     let ast_dir = out.join("ast");
     // If any file of the version mentions __LINE__, preserve lines everywhere
     // (a macro from an include can observe the includer's line numbers).
@@ -300,6 +287,8 @@ fn run_version(
                 write_file(&out.join("pretty").join(&rel), &pretty);
                 write_file(&out.join("minified").join(&rel), &min);
                 min_sources.insert(id.clone(), min.clone());
+                #[cfg(feature = "validation")]
+                pretty_sources.insert(id.clone(), pretty.clone());
                 let pr =
                     check_style(&norm, &pretty, &|s: &Shader| print(s, PrintStyle::Pretty), &opts, &ast_dir, &rel, "pretty");
                 let mr = check_style(&norm, &min, &guarded, &opts, &ast_dir, &rel, "minified");
@@ -317,7 +306,6 @@ fn run_version(
                 rep["pretty"] = style_json(&pr);
                 rep["minified"] = style_json(&mr);
                 rep["uses_line_macro"] = json!(sh.uses_line_macro);
-                rep["validation"] = validation_json(&sh, &min, &opts);
                 rep["minified"]["literals"] = json!(format!("{lit:?}").to_lowercase());
                 parsed_files.push((id.clone(), sh));
             }
@@ -467,18 +455,39 @@ fn run_version(
 
     // Compilation contexts.
     let contexts_report;
+    #[allow(unused_mut)]
+    let mut validation_report = json!({"enabled": false});
     let mut n_contexts = Value::Null;
     if let Some(data) = &data {
         let ctxs = data["contexts"].as_array().cloned().unwrap_or_default();
         n_contexts = json!(ctxs.len());
         let mut variants = vec![("original".to_string(), orig_sources), ("minified".to_string(), min_sources)];
         variants.extend(obf_variants);
+        #[cfg(feature = "validation")]
+        {
+            validation_report = if let Some(mc) = mc.as_ref() {
+                variants.push(("pretty".into(), pretty_sources));
+                let report = crate::validation::run_corpus(&ctxs, data, mc, &variants, jobs);
+                variants.pop();
+                report
+            } else {
+                json!({"enabled": true, "skipped": "unknown Minecraft version"})
+            };
+        }
         contexts_report = match glslang {
             Some(g) => run_contexts(&ctxs, data, mc.as_ref(), &variants, out, g, jobs),
             None => json!({"skipped": "glslangValidator not available or --no-compiler"}),
         };
+        #[cfg(feature = "validation")]
+        if let Some(mc) = mc.as_ref() {
+            validation_report["glslang_agreement"] = crate::validation::compiler_agreement(&validation_report, &contexts_report, mc);
+        }
     } else {
         contexts_report = json!({"skipped": format!("no context metadata at {}", data_path.display())});
+        #[cfg(feature = "validation")]
+        {
+            validation_report = json!({"enabled": true, "skipped": "no Minecraft context metadata"});
+        }
     }
 
     Ok(json!({
@@ -490,6 +499,7 @@ fn run_version(
         "summary": summarize(&file_reports),
         "files": file_reports,
         "compile": contexts_report,
+        "validation": validation_report,
     }))
 }
 
@@ -871,8 +881,6 @@ fn summarize(files: &[Value]) -> Value {
         "minified_equivalent": ok("minified", "equivalent"),
         "minified_idempotent": ok("minified", "idempotent"),
         "validation_enabled": cfg!(feature = "validation"),
-        "validated_ok": count(&|x| x["validation"]["original_errors"] == 0),
-        "validated_minified_ok": count(&|x| x["validation"]["minified_errors"] == 0),
         "raw_branch_warnings": files.iter().map(|x| x["warnings"].as_array().map_or(0, |w| w.len())).sum::<usize>(),
         "sizes_of_parsed_files": {
             "original": {"raw": sum("original", "raw"), "deflate": sum("original", "deflate")},
@@ -923,7 +931,6 @@ fn aggregate(versions: &[Value]) -> Value {
         for k in [
             "files", "stages", "includes", "parsed", "parse_failed", "pretty_equivalent", "pretty_idempotent",
             "minified_equivalent", "minified_idempotent", "raw_branch_warnings", "parse_us", "print_us",
-            "validated_ok", "validated_minified_ok",
         ] {
             *a.entry(k.to_string()).or_default() += s[k].as_u64().unwrap_or(0);
         }
@@ -985,7 +992,16 @@ fn aggregate(versions: &[Value]) -> Value {
             }
         }
     }
-    let failures = failures + obf_failures;
+    let mut validation: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    for version in versions {
+        for (artifact, counts) in version["validation"]["counts"].as_object().into_iter().flatten() {
+            for (status, count) in counts.as_object().into_iter().flatten() {
+                *validation.entry(artifact.clone()).or_default().entry(status.clone()).or_default() += count.as_u64().unwrap_or(0);
+            }
+        }
+    }
+    let validation_failures: u64 = validation.values().filter_map(|counts| counts.get("errors")).sum();
+    let failures = failures + obf_failures + validation_failures;
     let mut sz = serde_json::Map::new();
     for ((st, f), n) in sizes {
         sz.entry(st).or_insert_with(|| json!({}))[f] = json!(n);
@@ -996,6 +1012,8 @@ fn aggregate(versions: &[Value]) -> Value {
     }
     out.insert("versions".into(), json!(versions.len()));
     out.insert("validation_enabled".into(), json!(cfg!(feature = "validation")));
+    out.insert("validation".into(), json!(validation));
+    out.insert("validation_failures".into(), json!(validation_failures));
     out.insert("contexts".into(), json!(contexts));
     out.insert("sizes_of_parsed_files".into(), Value::Object(sz));
     out.insert("compile".into(), json!(compile));

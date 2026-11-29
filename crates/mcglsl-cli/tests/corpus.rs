@@ -57,10 +57,29 @@ fn vanilla_corpus() {
         prev = (r, d);
         if std::env::var("MCGLSL_CORPUS_COMPILER").is_ok() {
             let c = &a["compile_variants"][format!("obfuscated-{p}")];
-            let ok = c["pass"].as_u64().unwrap_or(0) + c["pass_optimized"].as_u64().unwrap_or(0);
+            let ok: u64 = ["pass", "pass_optimized", "pass_canonical", "pass_semantic"].iter()
+                .map(|&status| c[status].as_u64().unwrap_or(0)).sum();
             assert_eq!(ok, a["contexts"].as_u64().unwrap(), "{p}: glslang/SPIR-V checks: {c}");
         }
     }
+    #[cfg(feature = "validation")]
+    {
+        let passes = a["validation"]["original"]["pass"].as_u64().expect("no original validation passes");
+        assert!(passes >= a["contexts"].as_u64().unwrap());
+        for version in report["versions"].as_array().unwrap() {
+            for row in version["validation"]["contexts"].as_array().unwrap() {
+                for variant in row["variants"].as_array().unwrap() {
+                    let outputs = variant["outputs"].as_object().unwrap();
+                    assert_eq!(outputs.len(), 6);
+                    for (name, result) in outputs {
+                        assert_eq!(result["status"], "pass", "{} {name}: {result}", variant["name"]);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "validation"))]
+    assert_eq!(a["validation_enabled"], false);
     assert_eq!(a["failures"], 0);
     let _ = std::fs::remove_dir_all(&tmp);
 }

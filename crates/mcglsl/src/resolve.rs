@@ -231,6 +231,56 @@ pub struct Expanded {
     pub max_imported_version: Option<u32>,
 }
 
+#[cfg_attr(not(feature = "validation"), allow(dead_code))]
+pub(crate) struct ExpandedSource {
+    pub expanded: Expanded,
+    pub segments: Vec<SourceSegment>,
+    pub files: Vec<(String, String)>,
+}
+
+/// A run of expanded source copied from one file.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "validation"), allow(dead_code))]
+pub(crate) struct SourceSegment {
+    pub out: usize,
+    pub file: String,
+    pub file_offset: usize,
+    pub chain: Vec<(String, usize)>,
+}
+
+#[cfg(feature = "validation")]
+impl ExpandedSource {
+    pub fn origin(&self, offset: usize) -> Option<(&SourceSegment, usize)> {
+        let i = self.segments.partition_point(|s| s.out <= offset).checked_sub(1)?;
+        let segment = &self.segments[i];
+        Some((segment, segment.file_offset + (offset - segment.out)))
+    }
+}
+
+/// Insert `len` bytes of synthetic text (from `file`) at `at` of an
+/// expanded text, updating `segments`.
+#[cfg(feature = "validation")]
+pub(crate) fn insert_segment(segments: &mut Vec<SourceSegment>, at: usize, len: usize, file: &str) {
+    if len == 0 {
+        return;
+    }
+    let mut out = Vec::with_capacity(segments.len() + 2);
+    for (i, s) in segments.iter().enumerate() {
+        let end = segments.get(i + 1).map_or(usize::MAX, |n| n.out);
+        if s.out >= at {
+            out.push(SourceSegment { out: s.out + len, ..s.clone() });
+        } else {
+            out.push(s.clone());
+            if at < end {
+                out.push(SourceSegment { out: at + len, file_offset: s.file_offset + (at - s.out), ..s.clone() });
+            }
+        }
+    }
+    out.push(SourceSegment { out: at, file: file.to_string(), file_offset: 0, chain: Vec::new() });
+    out.sort_by_key(|s| s.out);
+    *segments = out;
+}
+
 /// Textually expand imports of `root_source` (resource id `root_id`).
 ///
 /// Imports are found through the parsed AST (in every conditional branch,
@@ -244,9 +294,29 @@ pub fn expand_imports(
     resolver: &dyn IncludeResolver,
     opts: &ExpandOptions,
 ) -> Result<Expanded, Diagnostics> {
+    expand_imports_impl(root_id, root_source, resolver, opts, false).map(|result| result.expanded)
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn expand_imports_mapped(
+    root_id: &str,
+    root_source: &str,
+    resolver: &dyn IncludeResolver,
+    opts: &ExpandOptions,
+) -> Result<ExpandedSource, Diagnostics> {
+    expand_imports_impl(root_id, root_source, resolver, opts, true)
+}
+
+fn expand_imports_impl(
+    root_id: &str,
+    root_source: &str,
+    resolver: &dyn IncludeResolver,
+    opts: &ExpandOptions,
+    track_origins: bool,
+) -> Result<ExpandedSource, Diagnostics> {
     let mut seen = HashSet::new();
-    let mut st = ExpandState { included: Vec::new(), max_version: None };
-    let mut source = expand_rec(root_id, root_id, root_source, "", true, resolver, opts, &mut seen, &mut st, 0)?;
+    let mut st = ExpandState { included: Vec::new(), max_version: None, track_origins, files: Vec::new(), chain: Vec::new() };
+    let (mut source, mut segments) = expand_rec(root_id, root_id, root_source, "", true, resolver, opts, &mut seen, &mut st, 0)?;
     if let (true, Some(maxv)) = (opts.raise_root_version, st.max_version) {
         // The root `#version` precedes every import, so its offset is unchanged.
         let shader = parse(root_source, &ParseOptions::for_path(root_id))?;
@@ -266,16 +336,38 @@ pub fn expand_imports(
                     line.push(' ');
                     line.push_str(&p);
                 }
-                source.replace_range(span.start as usize..span.end as usize, &line);
+                let (a, b) = (span.start as usize, span.end as usize);
+                let delta = line.len() as isize - (b - a) as isize;
+                source.replace_range(a..b, &line);
+                for sg in &mut segments {
+                    if sg.out >= b {
+                        sg.out = (sg.out as isize + delta) as usize;
+                    }
+                }
+                if track_origins {
+                    let out = a + line.len();
+                    let next = SourceSegment { out, file: root_id.to_string(), file_offset: b, chain: Vec::new() };
+                    let i = segments.partition_point(|s| s.out < out);
+                    if segments.get(i).map_or(true, |s| s.out != out) {
+                        segments.insert(i, next);
+                    }
+                }
             }
         }
     }
-    Ok(Expanded { source, included: st.included, max_imported_version: st.max_version })
+    Ok(ExpandedSource {
+        expanded: Expanded { source, included: st.included, max_imported_version: st.max_version },
+        segments,
+        files: st.files,
+    })
 }
 
 struct ExpandState {
     included: Vec<String>,
     max_version: Option<u32>,
+    track_origins: bool,
+    files: Vec<(String, String)>,
+    chain: Vec<(String, usize)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -290,7 +382,7 @@ fn expand_rec(
     seen: &mut HashSet<String>,
     st: &mut ExpandState,
     depth: usize,
-) -> Result<String, Diagnostics> {
+) -> Result<(String, Vec<SourceSegment>), Diagnostics> {
     if depth > opts.max_depth {
         return Err(Diagnostics(vec![Diagnostic::error(Category::Io, "include-depth", format!("include nesting too deep at `{id}`"))]));
     }
@@ -300,8 +392,11 @@ fn expand_rec(
         ..Default::default()
     };
     let shader = parse(src, &po)?;
-    // Collect (span, replacement) pairs.
-    let mut repl: Vec<(usize, usize, String)> = Vec::new();
+    if st.track_origins {
+        st.files.push((id.to_string(), src.to_string()));
+    }
+    // Collect (span, replacement, segments of the replacement) triples.
+    let mut repl: Vec<(usize, usize, String, Vec<SourceSegment>)> = Vec::new();
     let mut directives = Vec::new();
     crate::visit::for_each_directive(&shader.items, &mut |d| directives.push(d.clone()));
     for d in directives {
@@ -310,7 +405,7 @@ fn expand_rec(
                 if let Ok(n) = number.parse::<u32>() {
                     st.max_version = Some(st.max_version.map_or(n, |m: u32| m.max(n)));
                 }
-                repl.push((d.span.start as usize, d.span.end as usize, String::new()));
+                repl.push((d.span.start as usize, d.span.end as usize, String::new(), Vec::new()));
             }
             DirectiveKind::Import { kind, angle, path } => {
                 let wanted = match kind {
@@ -326,27 +421,53 @@ fn expand_rec(
                     Diagnostics(vec![Diagnostic::error(Category::Io, "unresolved-import", e)
                         .with_location(shader.locate(d.span))])
                 })?;
-                let text = if opts.dedupe && !seen.insert(inc.id.clone()) {
-                    String::new()
+                let (text, segs) = if opts.dedupe && !seen.insert(inc.id.clone()) {
+                    (String::new(), Vec::new())
                 } else {
                     st.included.push(inc.id.clone());
-                    let mut t = expand_rec(root, &inc.id, &inc.source, &child_prefix, false, resolver, opts, seen, st, depth + 1)?;
+                    if st.track_origins {
+                        st.chain.push((id.to_string(), d.span.start as usize));
+                    }
+                    let result = expand_rec(root, &inc.id, &inc.source, &child_prefix, false, resolver, opts, seen, st, depth + 1);
+                    if st.track_origins {
+                        st.chain.pop();
+                    }
+                    let (mut t, segs) = result.map_err(|mut diags| {
+                        if st.track_origins {
+                            for diag in &mut diags.0 {
+                                diag.context.insert(0, crate::diag::ContextFrame {
+                                    kind: "imported from".into(), location: shader.locate(d.span),
+                                });
+                            }
+                        }
+                        diags
+                    })?;
                     if !t.ends_with('\n') {
                         t.push('\n');
                     }
-                    t
+                    (t, segs)
                 };
-                repl.push((d.span.start as usize, d.span.end as usize, text));
+                repl.push((d.span.start as usize, d.span.end as usize, text, segs));
             }
             _ => {}
         }
     }
     repl.sort_by_key(|r| r.0);
     let mut out = String::with_capacity(src.len());
+    let mut segs: Vec<SourceSegment> = Vec::new();
+    let own = |out: usize, file_offset: usize| SourceSegment { out, file: id.to_string(), file_offset, chain: st.chain.clone() };
     let mut pos = 0;
-    for (s, e, t) in repl {
+    for (s, e, t, child) in repl {
+        if st.track_origins {
+            segs.push(own(out.len(), pos));
+        }
         out.push_str(&src[pos..s]);
         // Replace the directive; drop its trailing newline if the replacement ends with one.
+        let base = out.len();
+        segs.extend(child.into_iter().map(|mut c| {
+            c.out += base;
+            c
+        }));
         out.push_str(&t);
         pos = e;
         if t.ends_with('\n') {
@@ -357,8 +478,19 @@ fn expand_rec(
             }
         }
     }
+    if st.track_origins {
+        segs.push(own(out.len(), pos));
+    }
     out.push_str(&src[pos..]);
-    Ok(out)
+    // Keep the last segment starting at each offset (empty runs are dropped).
+    let mut dedup: Vec<SourceSegment> = Vec::with_capacity(segs.len());
+    for sg in segs {
+        if dedup.last().is_some_and(|l| l.out == sg.out) {
+            dedup.pop();
+        }
+        dedup.push(sg);
+    }
+    Ok((out, dedup))
 }
 
 /// Insert `defines` the way Minecraft 1.21.2–26.2 does: right after the

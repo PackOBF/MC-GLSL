@@ -6,6 +6,8 @@ mod experiment;
 mod obf;
 mod report;
 mod spirv_sem;
+#[cfg(feature = "validation")]
+mod validation;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,7 +30,8 @@ USAGE:
                                                shaders/ tree around it, so includes resolve)
   mcglsl expand <stage> --root <dir-containing-shaders/> [--mc-version V] [--define K[=V]]...
                                               (Minecraft-style import expansion + define injection)
-  mcglsl validate <file> [--json]             (requires --features validation)
+  mcglsl validate <file> [--version V [--context ID|--pack DIR]] [--json]
+                                              (requires --features validation)
   mcglsl spirv-sem <a.spvasm> <b.spvasm>      (development: semantic SPIR-V comparison, see spirv_sem.rs)
   mcglsl process-pack <pack-dir> <out-dir> [--style pretty|minified] [--mc-version V] [--force]
                       [--obfuscate [--profile P] [--data DIR] [--map map.json]]
@@ -53,6 +56,7 @@ impl Args {
         const VALUED: &[&str] = &[
             "--mc-version", "--style", "-o", "--corpus", "--data", "--out", "--reports", "--glslang", "--jobs", "--only",
             "--root", "--define", "--profile", "--map", "--transforms", "--name-order", "--preserve", "--base", "--variant",
+            "--version", "--context", "--pack",
         ];
         let mut pos = Vec::new();
         let mut flags = Vec::new();
@@ -188,20 +192,7 @@ fn cmd_print(args: &Args, style: PrintStyle) -> Result<ExitCode, String> {
 
 #[cfg(feature = "validation")]
 fn cmd_validate(args: &Args) -> Result<ExitCode, String> {
-    let path = args.pos.get(1).ok_or("validate: missing <file>")?;
-    let src = read(path)?;
-    match parse(&src, &opts_for(path, args)?) {
-        Ok(sh) => {
-            let opts = mcglsl::ValidationOptions { check_undeclared: false, ..Default::default() };
-            let diags = mcglsl::validate(&sh, &opts);
-            report_diags(&diags, args.has("--json"));
-            Ok(if diags.iter().any(|d| d.is_error()) { ExitCode::from(1) } else { ExitCode::SUCCESS })
-        }
-        Err(d) => {
-            report_diags(&d.0, args.has("--json"));
-            Ok(ExitCode::from(1))
-        }
-    }
+    validation::command(args)
 }
 
 #[cfg(not(feature = "validation"))]

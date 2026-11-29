@@ -65,7 +65,10 @@ pub use obfuscate::{obfuscate, obfuscate_group, Externals, ObfuscateOptions, Obf
 pub use print::{print, print_minified_with_cost, print_with, LiteralSpelling, PrintOptions, PrintStyle};
 pub use resolve::{FsResolver, ImportRequest, IncludeResolver, MemoryResolver, ResolvedInclude};
 #[cfg(feature = "validation")]
-pub use validate::{validate, ValidationOptions};
+pub use validate::{
+    validate, validate_pipeline, validate_stage, PipelineBindings, StageSource, ValidationBackend,
+    ValidationContext, ValidationOptions, ValidationResult,
+};
 
 use std::fmt;
 use std::str::FromStr;

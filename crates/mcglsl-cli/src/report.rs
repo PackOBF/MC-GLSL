@@ -27,7 +27,7 @@ pub fn summary_text(r: &Value) -> String {
         "versions {} | files {} ({} stages, {} includes) | contexts {}\n\
          parsed {}/{} | pretty eq {} idem {} | minified eq {} idem {}\n\
          original {} B / {} B deflate | pretty {} / {} | minified {} / {}\n\
-         compile: {} | failures {}\n{}",
+         compile: {} | failures {}\n{}{}",
         u(&a["versions"]),
         u(&a["files"]),
         u(&a["stages"]),
@@ -47,6 +47,11 @@ pub fn summary_text(r: &Value) -> String {
         u(&s["minified"]["deflate"]),
         a["compile"],
         u(&a["failures"]),
+        if a["validation_enabled"] == true {
+            format!("validation: {}\n", a["validation"])
+        } else {
+            String::new()
+        },
         obf_lines(a),
     )
 }
@@ -111,9 +116,9 @@ pub fn markdown(r: &Value) -> String {
         ("Parse time (sum)", format!("{} µs", u(&a["parse_us"]))),
         ("Print time (sum, both styles)", format!("{} µs", u(&a["print_us"]))),
         (
-            "Optional validation (original / minified without semantic errors)",
+            "Optional validation (per output and compilation variant)",
             if a["validation_enabled"] == true {
-                format!("{}/{parsed} / {}/{parsed}", u(&a["validated_ok"]), u(&a["validated_minified_ok"]))
+                format!("{} passing original variants", u(&a["validation"]["original"]["pass"]))
             } else {
                 "feature disabled (build with `--features validation`)".to_string()
             },
@@ -210,6 +215,19 @@ pub fn markdown(r: &Value) -> String {
         );
     }
 
+    if a["validation_enabled"] == true {
+        let _ = writeln!(m, "\n## Optional validation\n");
+        let _ = writeln!(m, "| Output | Passing | Errors | Incomplete | Pass rate |\n|---|---:|---:|---:|---:|");
+        for (output, counts) in a["validation"].as_object().into_iter().flatten() {
+            let pass = u(&counts["pass"]);
+            let errors = u(&counts["errors"]);
+            let incomplete = u(&counts["incomplete"]);
+            let rate = pct(pass, pass + errors + incomplete);
+            let _ = writeln!(m, "| {output} | {pass} | {errors} | {incomplete} | {rate} |");
+        }
+        let _ = writeln!(m, "\nThe JSON report lists verdicts and diagnostics by Minecraft version, pipeline and backend define set.\n");
+    }
+
     let _ = writeln!(m, "\n## Failures and skips\n");
     let mut any = false;
     for v in r["versions"].as_array().into_iter().flatten() {
@@ -257,6 +275,26 @@ pub fn markdown(r: &Value) -> String {
             for u in v["obfuscation"][pr]["rename_only_mismatched_units"].as_array().into_iter().flatten() {
                 any = true;
                 let _ = writeln!(m, "- {vn}: {pr} renaming changed symbol bindings in unit {u}");
+            }
+        }
+        if let Some(why) = v["validation"]["skipped"].as_str() {
+            any = true;
+            let _ = writeln!(m, "- {vn}: validation skipped ({why})");
+        }
+        for c in v["validation"]["contexts"].as_array().into_iter().flatten() {
+            if let Some(why) = c["skipped"].as_str() {
+                any = true;
+                let _ = writeln!(m, "- {vn}: validation skipped for {} ({why})", c["id"]);
+            }
+            for variant in c["variants"].as_array().into_iter().flatten() {
+                for (output, result) in variant["outputs"].as_object().into_iter().flatten() {
+                    let status = result["status"].as_str().unwrap_or("incomplete");
+                    if status != "pass" {
+                        any = true;
+                        let message = result["diagnostics"][0]["message"].as_str().unwrap_or("");
+                        let _ = writeln!(m, "- {vn}: {output} validation **{status}**: {message}");
+                    }
+                }
             }
         }
         for c in v["compile"]["contexts"].as_array().into_iter().flatten() {

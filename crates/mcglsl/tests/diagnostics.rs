@@ -109,7 +109,6 @@ mod validation {
         let sh = parse(src, &o).unwrap();
         let v = ValidationOptions { check_undeclared: undeclared, ..Default::default() };
         validate(&sh, &v).iter().map(|d| {
-            assert_eq!(d.category, Category::Semantic);
             d.code
         }).collect()
     }
@@ -129,7 +128,7 @@ mod validation {
         assert_eq!(codes("void main() { float y = undeclared_thing + sin(1.0); }", Fragment, true), vec!["undeclared-identifier"]);
         assert_eq!(
             codes("#define M 1\nuniform Blk { float member; };\nstruct S { float a; };\nfloat g(float p) { S s = S(p); return member + M + p + s.a + gl_FragCoord.x; }", Fragment, true),
-            Vec::<&str>::new()
+            vec!["validation-incomplete"]
         );
     }
 
