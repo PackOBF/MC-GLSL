@@ -163,6 +163,8 @@ def run_variant(args, work, folder):
         "scenario": args.world_scene or "title_screen",
         "pack_applied": False, "diagnostics": [], "log": path_label(log),
     }
+    if args.label:
+        result["run_variant"] = f"{args.variant}-{args.label}"
     log.write_text("", encoding="utf-8")
     try:
         version = version_id(folder)
@@ -216,7 +218,11 @@ def run_variant(args, work, folder):
                 if args.variant.startswith("obfuscated"):
                     minified_name = "trace-minified" if args.trace else "minified"
                     minified = REPORTS / folder / f"{args.world_scene}-{minified_name}" / "screenshots"
-                result["screenshots"] = screenshot_evidence(frames, baseline, minified)
+                previous = None
+                if args.label:
+                    previous_name = f"trace-{args.variant}" if args.trace else args.variant
+                    previous = REPORTS / folder / f"{args.world_scene}-{previous_name}" / "screenshots"
+                result["screenshots"] = screenshot_evidence(frames, baseline, minified, previous)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 result["screenshot_error"] = str(error)
                 if result["status"] in STARTUP_OK:
@@ -260,6 +266,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="append", help="version ID or corpus folder, repeatable; defaults to all")
     parser.add_argument("--variant", choices=VARIANTS, default="original")
+    parser.add_argument("--label", help="suffix for transformed run artifacts, preserving earlier runs")
     parser.add_argument("--input", help="shader or corpus output directory; supports {version} and {id} placeholders")
     parser.add_argument("--work-dir", type=Path, default=PACKS / ".launcher", help="dedicated launcher and client cache")
     parser.add_argument("--timeout", type=float, default=540, help="seconds per run, including installation")
@@ -289,6 +296,10 @@ def main():
         parser.error("transformed variants require --input")
     if args.variant == "original" and args.input:
         parser.error("original baseline, trace and probe runs use the vanilla corpus")
+    if args.label and (args.variant == "original" or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.label)):
+        parser.error("--label requires a transformed variant and lowercase alphanumeric segments")
+    if args.label and f"{args.variant}-{args.label}" in VARIANTS:
+        parser.error("--label conflicts with an existing variant name")
     if args.world and (not args.headless or not args.cached or args.probe or args.probe_group):
         parser.error("--world requires --headless and --cached and supports --trace")
     if args.world and not shutil.which("ffmpeg"):
@@ -302,9 +313,9 @@ def main():
         instrumentation = f"probe-{args.probe_group}"
     elif args.probe:
         instrumentation = "probe-" + hashlib.sha256(args.probe.encode()).hexdigest()[:12]
-    args.run_name = args.variant
+    args.run_name = f"{args.variant}-{args.label}" if args.label else args.variant
     if instrumentation:
-        args.run_name = instrumentation if args.variant == "original" else f"{instrumentation}-{args.variant}"
+        args.run_name = instrumentation if args.variant == "original" else f"{instrumentation}-{args.run_name}"
     args.world_scene = None
     if args.world:
         args.world_scene = "world-glowing" if args.glowing else "world"

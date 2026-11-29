@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from analyze import IDLE, analyze, compare, compare_coverage, coverage_evidence
 from pack import SHADER_PREFIX, build_pack, pack_metadata, version_id
 from run import collect_coverage, input_folder, probe_paths, run_client
-from world import WORLD_CAPTURED, WORLD_READY, pixel_diff, write_scene
+from world import WORLD_CAPTURED, WORLD_READY, pixel_diff, screenshot_evidence, write_scene
 
 RELOAD = "[12:01:02] [Render thread/INFO]: Reloading ResourceManager: vanilla, file/pack.zip\n"
 ATLAS = "[12:01:03] [Render thread/INFO]: Created: 1024x512x0 minecraft:textures/atlas/gui.png-atlas\n"
@@ -162,6 +162,23 @@ class RunnerTests(unittest.TestCase):
         })
         self.assertEqual(compare_coverage({**current, "runs": []}, baseline), {"status": "unavailable"})
 
+    def test_labeled_probe_evidence_excludes_prior_runs(self):
+        source = {"input": "snapshot", "packed_stages": ["core/old.vsh", "core/new.vsh"]}
+        probe = dict(source, source_variant="obfuscated-balanced")
+        variants = {
+            "obfuscated-balanced": source,
+            "obfuscated-balanced-typed": source,
+            "probe-vertex-obfuscated-balanced": dict(
+                probe, probe={"compiler_marker": True, "observed": ["core/old.vsh"]},
+            ),
+            "probe-vertex-obfuscated-balanced-typed": dict(
+                probe, run_variant="obfuscated-balanced-typed",
+                probe={"compiler_marker": True, "observed": ["core/new.vsh"]},
+            ),
+        }
+        self.assertEqual(coverage_evidence(variants, "obfuscated-balanced-typed")["stages"], ["core/new.vsh"])
+        self.assertEqual(coverage_evidence(variants, "obfuscated-balanced")["stages"], ["core/old.vsh"])
+
     def test_glowing_scene_writes_modern_worldgen_and_datapack(self):
         with TemporaryDirectory() as workspace:
             root = Path(workspace)
@@ -186,6 +203,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(diff["different_pixels"], 2)
         self.assertEqual(diff["pixels_over_tolerance"], 1)
         self.assertEqual(diff["max_channel_delta"], 3)
+
+    def test_labeled_screenshots_pair_same_index_with_previous_run(self):
+        with TemporaryDirectory() as workspace:
+            current, previous = (Path(workspace) / name for name in ("current", "previous"))
+            for directory in (current, previous):
+                directory.mkdir()
+                for index in range(1, 4):
+                    (directory / f"frame-{index}.png").touch()
+            with patch("world.pixel_diff", side_effect=lambda first, second: (first, second)):
+                pairs = screenshot_evidence(current, previous=previous)["vs_previous"]
+            self.assertEqual(pairs, [(previous / f"frame-{i}.png", current / f"frame-{i}.png") for i in range(1, 4)])
 
     def test_timeout_stops_launcher(self):
         with TemporaryDirectory() as workspace:

@@ -54,6 +54,31 @@ All 11 original vanilla packs reached startup. Minecraft 1.21.1 logged a missing
 
 The 26.3 Vulkan client produces no Mesa GLSL dump. Its probe groups supply separate evidence of compiler visits. If a sandbox prevents Xvfb from opening a local display socket, run the harness on a host that permits it. The harness does not use a running desktop Minecraft instance.
 
+## Rerun the type-aware transform snapshots
+
+The `typed` run label keeps the original snapshots, packs, logs and screenshots available for comparison. Each world result pairs frames with vanilla and with the previous capture for the same variant. The Conservative shader trees matched the archive byte for byte and reuse the existing runs.
+
+Run from the repository root with the cached clients and `onboardAccessibility:false` in the isolated cache's `.minecraft/options.txt`.
+
+    export JAVA_TOOL_OPTIONS='-Xmx2g -XX:ActiveProcessorCount=4'
+    export LP_NUM_THREADS=2
+    run=(python3 -B tools/mc-runtime/run.py --headless --cached --no-summary --label typed)
+    for variant in obfuscated-balanced obfuscated-aggressive minified; do
+      snapshot="$variant-typed-2026-11-29"
+      input="out/runtime-packs/inputs/$snapshot"
+      (cd "$input" && sha256sum --check --quiet "../$snapshot.sha256") || break
+      args=(--variant "$variant" --input "$input")
+      "${run[@]}" "${args[@]}" --timeout 75
+      "${run[@]}" "${args[@]}" --timeout 75 --trace
+      for group in vertex fragment include; do
+        "${run[@]}" "${args[@]}" --timeout 75 --version 26.3 --probe-group "$group"
+      done
+      "${run[@]}" "${args[@]}" --timeout 105 --world --glowing
+    done
+    python3 -B tools/mc-runtime/run.py --summarize
+
+The all-version trace command returns nonzero on Vulkan 26.3 because there is no Mesa capture. Check the separate probe and exact-byte results in the summary.
+
 ## Rerun the recorded obfuscated snapshots
 
 Run from the repository root with the installed cache. Each snapshot contains 11 per-version trees and the corresponding rename maps. Run the exact-byte and instrumented tests separately.

@@ -253,7 +253,7 @@ def pixel_diff(first, second):
     }
 
 
-def screenshot_evidence(directory, baseline=None, minified=None):
+def screenshot_evidence(directory, baseline=None, minified=None, previous=None):
     frames = sorted(directory.glob("frame-*.png"))
     if len(frames) != FRAME_COUNT:
         raise ValueError(f"expected {FRAME_COUNT} screenshots in {directory}, found {len(frames)}")
@@ -261,7 +261,10 @@ def screenshot_evidence(directory, baseline=None, minified=None):
         "frames": [frame.name for frame in frames],
         "within_run": [pixel_diff(frames[0], frame) for frame in frames[1:]],
     }
-    for label, reference in (("vs_original", baseline), ("vs_minified", minified)):
+    references = {"vs_original": baseline, "vs_minified": minified}
+    if previous is not None:
+        references["vs_previous"] = previous
+    for label, reference in references.items():
         reference_frames = sorted(reference.glob("frame-*.png")) if reference else []
         evidence[label] = ([pixel_diff(a, b) for a, b in zip(reference_frames, frames)]
                            if len(reference_frames) == FRAME_COUNT else [])

@@ -147,7 +147,7 @@ def coverage_evidence(variants, source_variant, *, world=False, scene=None):
     for variant, run in variants.items():
         probe = run.get("probe", {})
         if (probe.get("compiler_marker") and run.get("input") == source.get("input")
-                and run.get("source_variant", "original") == source_variant):
+                and run.get("run_variant", run.get("source_variant", "original")) == source_variant):
             observed = set(probe.get("observed", [probe.get("file")]))
             stages.update(observed.intersection(source.get("packed_stages", [])))
             includes.update(observed.intersection(source.get("packed_includes", [])))
@@ -200,7 +200,8 @@ def write_summary(reports: Path, folders):
             scene = run.get("scenario", "world") if world else None
             name = variant.removeprefix(f"{scene}-") if world else variant
             plain = name.removeprefix("trace-")
-            transformed = plain == "minified" or plain.startswith("obfuscated")
+            transformed = (plain == "minified" or plain.startswith("obfuscated")
+                           or plain == run.get("run_variant"))
             if name == "original" or (transformed and name == plain):
                 evidence = coverage_evidence(runs[folder], name, world=world, scene=scene)
                 if world and evidence["runs"]:
@@ -228,11 +229,15 @@ def write_summary(reports: Path, folders):
             if (probe := run.get("probe", {})).get("group") and run.get("source_variant") != "original":
                 baseline = runs[folder].get(f"probe-{probe['group']}")
                 run["comparison"] = compare(run, baseline, probe=True)
-            if transformed and plain == name and name.startswith("obfuscated-") and run.get("input"):
+            if transformed and plain == name and (name.startswith("obfuscated-") or "run_variant" in run) and run.get("input"):
                 snapshot = Path(run["input"]).parent
                 manifest = snapshot.with_suffix(".sha256")
                 if (reports.parents[1] / manifest).is_file():
-                    snapshots[name] = {"directory": str(snapshot), "sha256_manifest": str(manifest)}
+                    record = {"directory": str(snapshot), "sha256_manifest": str(manifest)}
+                    provenance = reports.parents[1] / snapshot / "source.json"
+                    if provenance.is_file():
+                        record["source"] = json.loads(provenance.read_text(encoding="utf-8"))
+                    snapshots[name] = record
     scenarios = {"title_screen"}
     scenarios.update(run.get("scenario", "world") for variants in runs.values()
                      for name, run in variants.items() if name.startswith("world-"))
@@ -240,14 +245,23 @@ def write_summary(reports: Path, folders):
         run for variants in runs.values() for name, run in variants.items()
         if name.startswith("world-glowing-") and "-trace" not in name
     ]
+    historical_glowing_runs = [run for run in glowing_runs if "run_variant" not in run]
     glowing_totals = {
-        label: pixel_totals([pair for run in glowing_runs for pair in run.get("screenshots", {}).get(label, [])])
+        label: pixel_totals([pair for run in historical_glowing_runs for pair in run.get("screenshots", {}).get(label, [])])
         for label in ("vs_original", "vs_minified")
-    } if glowing_runs else {}
+    } if historical_glowing_runs else {}
+    labeled_totals = {}
+    for name in sorted({run["run_variant"] for run in glowing_runs if "run_variant" in run}):
+        labeled_totals[name] = {
+            label: pixel_totals([pair for run in glowing_runs if run.get("run_variant") == name
+                                for pair in run.get("screenshots", {}).get(label, [])])
+            for label in ("vs_original", "vs_minified", "vs_previous", "within_run")
+        }
     save_json(reports / "summary.json", {
         "scenario": "title_screen", "scenarios": sorted(scenarios), "input_snapshots": snapshots,
         "title_trace_controls": {folder: results for folder, results in controls.items() if results},
         "glowing_screenshot_totals": glowing_totals, "versions": runs,
+        "labeled_glowing_screenshot_totals": labeled_totals,
     })
     lines = [
         "# Minecraft runtime tests",
@@ -302,10 +316,23 @@ def write_summary(reports: Path, folders):
         "the file was unobserved in this scenario. Per-run result.json files contain the paths and evidence.",
     ])
     if snapshots:
-        lines.extend(["", "## Obfuscated input snapshots", ""])
+        lines.extend(["", "## Input snapshots", ""])
         for name, snapshot in sorted(snapshots.items()):
-            lines.append(f"- `{name}` used `{snapshot['directory']}`, including the per-version rename maps. "
-                         f"[SHA-256 manifest](../../{snapshot['sha256_manifest']})")
+            description = f"- `{name}` used `{snapshot['directory']}`"
+            if name.startswith("obfuscated-"):
+                description += ", including the per-version rename maps"
+            if source := snapshot.get("source"):
+                description += f", generated at commit `{source['commit']}`"
+                description += f". {sum(source['changed_files'].values())} files differed from the archived snapshot"
+            lines.append(f"{description}. [SHA-256 manifest](../../{snapshot['sha256_manifest']})")
+            if source and (other_changes := source.get("changed_other_than_import_spacing")) is not None:
+                remaining = sum(map(len, other_changes.values()))
+                lines.append(f"  All but {remaining} of the changed files differed only in spacing "
+                             "on import directives.")
+            if source and (control := source.get("byte_identical_control")):
+                lines.append(f"  The {control['variant']} shader trees matched the archive byte for byte in "
+                             f"all {control['versions']} versions. The existing runtime results were reused. "
+                             f"Rename-map metadata differed in {control['changed_maps']} versions.")
         profiles = sorted(snapshots)
         lines.extend([
             "", "## Title-screen coverage compared with vanilla", "",
@@ -326,15 +353,15 @@ def write_summary(reports: Path, folders):
                 cells.append(cell)
             lines.append(f"| {version} | " + " | ".join(cells) + " |")
         if (reports / "obfuscated-failures.md").is_file():
-            lines.extend(["", "See the archived retries and vanilla onboarding controls. "
-                          "[Obfuscated runtime exceptions](obfuscated-failures.md)"])
+            lines.extend(["", "The runtime exceptions report records retries, vanilla controls and "
+                          "the limits of the timing checks. [Runtime exceptions](obfuscated-failures.md)"])
     if scenarios.intersection({"world", "world-glowing"}):
         lines.extend([
             "",
             "## World scene captures",
             "",
-            "| Version | Variant | Frames | Exact vs original | Exact vs minified | Largest pixel count over tolerance within run | Largest pixel count over tolerance vs original | Additional stages vs title screen |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Version | Variant | Frames | Exact vs original | Exact vs minified | Exact vs previous | Largest pixel count over tolerance within run | Largest pixel count over tolerance vs original | Largest pixel count over tolerance vs previous | Additional stages vs title screen |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for folder, variants in runs.items():
             for name, run in variants.items():
@@ -347,11 +374,16 @@ def write_summary(reports: Path, folders):
                 minified = shots.get("vs_minified", [])
                 exact_minified = (f"{sum(pair['different_pixels'] == 0 for pair in minified)} / {len(minified)}"
                                   if minified else "—")
+                previous = shots.get("vs_previous", [])
+                exact_previous = (f"{sum(pair['different_pixels'] == 0 for pair in previous)} / {len(previous)}"
+                                  if previous else "—")
                 cross = max((pair["pixels_over_tolerance"] for pair in pairs), default="—")
+                previous_cross = max((pair["pixels_over_tolerance"] for pair in previous), default="—")
                 frames = ", ".join(f"[{i}]({folder}/{name}/screenshots/{frame})"
                                    for i, frame in enumerate(shots.get("frames", []), 1)) or "—"
                 additional = run.get("coverage_evidence", {}).get("additional_stages_vs_title")
-                lines.append(f"| {run['version']} | {name} | {frames} | {exact} | {exact_minified} | {within} | {cross} | "
+                lines.append(f"| {run['version']} | {name} | {frames} | {exact} | {exact_minified} | {exact_previous} | "
+                             f"{within} | {cross} | {previous_cross} | "
                              f"{'—' if additional is None else len(additional)} |")
         lines.extend([
             "",
@@ -370,9 +402,19 @@ def write_summary(reports: Path, folders):
                     tolerance = (f"At most {pixels} pixels exceeded tolerance in one pair."
                                  if pixels else "Every pair stayed within tolerance.")
                     lines.append(
-                        f"Glowing scene comparisons against {reference} matched exactly in "
+                        f"Historical glowing scene comparisons against {reference} matched exactly in "
                         f"{totals['exact']} of {totals['pairs']} frame pairs. "
                         f"The largest channel difference was {delta} {levels}. {tolerance}"
+                    )
+        for name, comparisons in labeled_totals.items():
+            for label, totals in comparisons.items():
+                if totals["pairs"] and label != "vs_minified":
+                    reference = {"vs_original": "vanilla", "vs_previous": "the previous snapshot",
+                                 "within_run": "the first frame of the same run"}[label]
+                    lines.append(
+                        f"`{name}` matched {reference} exactly in {totals['exact']} of {totals['pairs']} "
+                        f"frame pairs. The largest channel difference was {totals['max_channel_delta']}. "
+                        f"At most {totals['max_pixels_over_tolerance']} pixels exceeded tolerance in a pair."
                     )
     lines.extend([
         "",
