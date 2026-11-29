@@ -1,0 +1,11 @@
+# GPU findings
+
+The NVIDIA GeForce RTX 4070 linked and exercised all 1,024 OpenGL contexts from Minecraft 1.21.1 through 26.2. This covered 294 distinct original compiler-input and fixture combinations and 1,196 distinct variant comparisons. Minified, Conservative, Balanced and Aggressive each matched all 1,024 original contexts bit for bit in both fixtures, including RGBA32F color, float depth, and vertex transform feedback. The smallest original fixture write count was 325 pixels at 128×128. All enabled variants had a numerical verdict. The 219 contexts in 26.3 use the separate Shaderc/SPIR-V pipeline and were excluded.
+
+All four variants had a median draw-time ratio of 1.0000× across contexts at 768×768. No comparison crossed the timing screen. The largest context-level median was 1.0089× (Balanced). An earlier 512×512 run had a single-seed Aggressive point estimate of 1.111× on cutout terrain with a paired interval touching 1. In a targeted 26.2 rerun at 1024×1024, 37 pairs and 24 draws per sample, both Aggressive medians were 1.0000× and all four variants stayed within measured noise. The result is available in `out/gpu-equiv/terrain/summary.json`.
+
+The positive controls detected a varying-only change in 167 of 169 vertices and a color-only change in all 4,096 pixels. The timing control measured 1.0000× with independently linked copies of the same source and confirmed a deliberately heavier fragment shader at 1.821× in the screening round. Driver control output is in `out/gpu-equiv/controls/results.txt`.
+
+No transformed driver binary matched the original byte-for-byte (0 of 4,096 context-level pairs), although all binaries were retrieved. Identical shader source produced identical binaries in the control. Adding only a comment changed the reported bytes while leaving the size at 7,452 bytes. The driver binary therefore contains data sensitive to source presentation and its inequality alone has no executable-code or performance verdict.
+
+No Aggressive numerical discrepancy was observed that could be reduced to a repro. Coverage is synthetic and specific to this driver and the sampled states. It does not extend to Minecraft scenes, unexercised branches, or the Vulkan and RenderPearl pipelines.
