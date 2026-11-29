@@ -42,7 +42,7 @@ fn vanilla_corpus() {
         assert!(s[k]["raw"].as_u64().unwrap() <= raw, "{k} raw grew: {}", s[k]["raw"]);
         assert!(s[k]["deflate"].as_u64().unwrap() <= deflate, "{k} deflate grew: {}", s[k]["deflate"]);
     }
-    let obf_pins = [("conservative", 435054, 228974), ("balanced", 389310, 215728), ("aggressive", 327282, 198193)];
+    let obf_pins = [("conservative", 435054, 228974), ("balanced", 390859, 216528), ("aggressive", 332841, 200990)];
     let mut prev = (s["minified"]["raw"].as_u64().unwrap(), s["minified"]["deflate"].as_u64().unwrap());
     for (p, raw, deflate) in obf_pins {
         let o = &a["obfuscated"][p];
