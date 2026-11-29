@@ -268,6 +268,11 @@ fn find_version(tokens: &[lexer::Token]) -> Option<u32> {
 /// Parsing never validates semantics and never needs an include resolver:
 /// imports are kept as directives (see [`resolve`] to load them).
 pub fn parse(src: &str, opts: &ParseOptions) -> Result<Shader, Diagnostics> {
+    if src.len() > lexer::MAX_SOURCE_BYTES {
+        let mut diag = lexer::source_limit();
+        diag.location = Some(diag::Locator { path: opts.path.as_deref(), index: &LineIndex::new("") }.locate(Span::DUMMY));
+        return Err(Diagnostics(vec![diag]));
+    }
     let line_index = LineIndex::new(src);
     let locator = diag::Locator { path: opts.path.as_deref(), index: &line_index };
     let lx = lexer::lex(src);

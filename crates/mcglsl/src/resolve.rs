@@ -208,7 +208,7 @@ pub struct ExpandOptions {
     /// Raise the root `#version` number to the highest imported version
     /// (Minecraft <= 26.2).
     pub raise_root_version: bool,
-    /// Safety limit on nesting.
+    /// Safety limit on nesting, capped at 64 by the expander.
     pub max_depth: usize,
 }
 
@@ -333,7 +333,10 @@ fn expand_imports_impl(
     track_origins: bool,
 ) -> Result<ExpandedSource, Diagnostics> {
     let mut seen = HashSet::new();
-    let mut st = ExpandState { included: Vec::new(), max_version: None, track_origins, files: Vec::new(), chain: Vec::new() };
+    let mut st = ExpandState {
+        included: Vec::new(), max_version: None, track_origins, files: Vec::new(), chain: Vec::new(),
+        active: HashSet::from([root_id.to_owned()]), bytes_left: crate::lexer::MAX_SOURCE_BYTES, imports_left: 1024,
+    };
     let (mut source, mut segments) = expand_rec(root_id, root_id, root_source, "", true, resolver, opts, &mut seen, &mut st, 0)?;
     if let (true, Some(maxv)) = (opts.raise_root_version, st.max_version) {
         // The root `#version` precedes every import, so its offset is unchanged.
@@ -386,6 +389,9 @@ struct ExpandState {
     track_origins: bool,
     files: Vec<(String, String)>,
     chain: Vec<(String, usize)>,
+    active: HashSet<String>,
+    bytes_left: usize,
+    imports_left: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -401,9 +407,12 @@ fn expand_rec(
     st: &mut ExpandState,
     depth: usize,
 ) -> Result<(String, Vec<SourceSegment>), Diagnostics> {
-    if depth > opts.max_depth {
+    if depth > opts.max_depth.min(64) {
         return Err(Diagnostics(vec![Diagnostic::error(Category::Io, "include-depth", format!("include nesting too deep at `{id}`"))]));
     }
+    st.bytes_left = st.bytes_left.checked_sub(src.len()).ok_or_else(|| Diagnostics(vec![
+        Diagnostic::error(Category::Preprocessing, "include-size-limit", "combined import source exceeds 4 MiB"),
+    ]))?;
     let po = ParseOptions {
         path: Some(id.to_string()),
         kind: if is_root { SourceKind::from_path(id) } else { SourceKind::Include },
@@ -433,6 +442,10 @@ fn expand_rec(
                 if !wanted {
                     continue;
                 }
+                st.imports_left = st.imports_left.checked_sub(1).ok_or_else(|| Diagnostics(vec![
+                    Diagnostic::error(Category::Preprocessing, "include-count-limit", "import expansion exceeds 1,024 lookups")
+                        .with_location(shader.locate(d.span)),
+                ]))?;
                 let (operand, child_prefix) = nested_operand(opts.style, prefix, path, *angle);
                 let req = ImportRequest { kind: *kind, angle: *angle, path: &operand, from: id, root, style: opts.style };
                 let inc = resolver.resolve(&req).map_err(|e| {
@@ -442,11 +455,17 @@ fn expand_rec(
                 let (text, segs) = if opts.dedupe && !seen.insert(inc.id.clone()) {
                     (String::new(), Vec::new())
                 } else {
+                    if !opts.dedupe && !st.active.insert(inc.id.clone()) {
+                        return Err(Diagnostics(vec![Diagnostic::error(
+                            Category::Preprocessing, "include-cycle", format!("cyclic import of `{}`", inc.id),
+                        ).with_location(shader.locate(d.span))]));
+                    }
                     st.included.push(inc.id.clone());
                     if st.track_origins {
                         st.chain.push((id.to_string(), d.span.start as usize));
                     }
-                    let result = expand_rec(root, &inc.id, &inc.source, &child_prefix, false, resolver, opts, seen, st, depth + 1);
+                    let result = crate::grow(|| expand_rec(root, &inc.id, &inc.source, &child_prefix, false, resolver, opts, seen, st, depth + 1));
+                    st.active.remove(&inc.id);
                     if st.track_origins {
                         st.chain.pop();
                     }

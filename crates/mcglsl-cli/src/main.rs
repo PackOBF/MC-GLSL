@@ -4,6 +4,7 @@ mod corpus;
 mod measure;
 mod experiment;
 mod obf;
+mod pack;
 mod report;
 mod spirv_sem;
 #[cfg(feature = "validation")]
@@ -41,6 +42,7 @@ USAGE:
                                               (compare spirv-dis --raw-id listings; exit 0 if equal, 1 if
                                                different, 2 if inconclusive; -o writes .sem files on differences)
   mcglsl process-pack <pack-dir> <out-dir> [--style pretty|minified] [--mc-version V] [--force]
+                      [--vanilla-dir DIR] [--assume-complete]
                       [--obfuscate [--profile P] [--data DIR] [--map map.json]
                        [--transforms +name,-name,...] [--name-order alphabetic|text-frequency]
                        [--preserve NAME,...]]
@@ -70,7 +72,7 @@ impl Args {
         const VALUED: &[&str] = &[
             "--mc-version", "--style", "-o", "--corpus", "--data", "--out", "--reports", "--glslang", "--jobs", "--only",
             "--root", "--define", "--profile", "--map", "--transforms", "--name-order", "--preserve", "--base", "--variant",
-            "--version", "--context", "--pack",
+            "--version", "--context", "--pack", "--vanilla-dir",
         ];
         let mut pos = Vec::new();
         let mut flags = Vec::new();
@@ -483,39 +485,55 @@ fn cmd_process_pack(args: &Args) -> Result<ExitCode, String> {
     }
     let mut files = Vec::new();
     walk_files(&inp, &mut files).map_err(|e| e.to_string())?;
-    let mc: Option<McVersion> = args.get("--mc-version").map(str::parse).transpose()?;
-    // Obfuscated shader outputs by path relative to the pack.
-    let mut obfuscated: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
-    if args.has("--obfuscate") {
+    let mc = if let Some(v) = args.get("--mc-version") {
+        Some(v.parse::<McVersion>()?)
+    } else {
+        pack::infer_version(&inp, args)
+    };
+    let open = !args.has("--assume-complete");
+    // Processed shader outputs by path relative to the pack.
+    let mut processed: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
+    let mut failed = 0;
+    if open || args.has("--obfuscate") {
         let roots = tree_roots(&inp);
-        let (outs, stats, failed) = obfuscate_tree(&roots, args, mc.as_ref())?;
-        for f in &failed {
+        let (outs, stats, errors) = if open {
+            pack::process_open_tree(&inp, &roots, args, mc.as_ref(), style)?
+        } else {
+            obfuscate_tree(&roots, args, mc.as_ref())?
+        };
+        for f in &errors {
             eprintln!("parse error (copied unchanged): {f}");
+        }
+        if open {
+            failed = errors.len();
         }
         for (id, rel, text) in outs {
             let ns = id.split_once(':').map_or("minecraft", |x| x.0);
             let p = if inp.join("shaders").is_dir() { PathBuf::from(rel) } else { Path::new("assets").join(ns).join(rel) };
-            obfuscated.insert(p, text);
+            processed.insert(p, text);
         }
-        write_map(args, &stats)?;
-        eprintln!("{} identifiers renamed ({} occurrences)", stats.renamed_identifiers, stats.renamed_occurrences);
+        if args.has("--obfuscate") {
+            write_map(args, &stats)?;
+            eprintln!("{} identifiers renamed ({} occurrences)", stats.renamed_identifiers, stats.renamed_occurrences);
+        }
     }
     let cost = obf::deflate_cost();
     // A macro from an include can observe the includer's line numbers, so
     // `__LINE__` anywhere in the pack makes every printed file line-preserving.
-    let any_line_macro =
+    let any_line_macro = !open &&
         files.iter().filter(|f| is_shader_file(f)).any(|f| std::fs::read_to_string(f).is_ok_and(|s| s.contains("__LINE__") || s.contains("__FILE__")));
-    let mut failed = 0;
     for f in &files {
         let rel = f.strip_prefix(&inp).unwrap();
         let dest = out.join(rel);
         std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-        if let Some(text) = obfuscated.get(rel) {
+        if let Some(text) = processed.get(rel) {
             std::fs::write(&dest, text).map_err(|e| e.to_string())?;
-        } else if is_shader_file(f) {
+        } else if !open && is_shader_file(f) {
             let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
             let rel_s = rel.to_string_lossy().replace('\\', "/");
-            match parse(&src, &opts_for(&rel_s, args)?) {
+            let mut opts = ParseOptions::for_path(&rel_s);
+            opts.minecraft = mc.clone();
+            match parse(&src, &opts) {
                 Ok(mut sh) => {
                     sh.uses_line_macro |= any_line_macro;
                     for w in &sh.warnings {

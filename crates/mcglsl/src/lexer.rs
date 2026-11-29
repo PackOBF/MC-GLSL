@@ -1,6 +1,6 @@
 //! GLSL lexer.
 //!
-//! The lexer is total: it never stops on bad input. Unknown characters become
+//! The lexer recovers from unexpected characters within its resource limits. Unknown characters become
 //! [`Tok::Invalid`] tokens which the parser reports when (and only when) it has
 //! to consume them; this lets inactive preprocessor branches contain text that
 //! is not valid GLSL. Unterminated block comments are reported directly.
@@ -11,6 +11,14 @@
 //! into a single [`Tok::Directive`] token holding the directive's own tokens.
 
 use crate::diag::{Category, Diagnostic, Span};
+
+pub(crate) const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TOKENS: usize = 100_000;
+
+pub(crate) fn source_limit() -> Diagnostic {
+    Diagnostic::error(Category::Lexical, "source-size-limit", "GLSL source exceeds 4 MiB")
+        .with_span_placeholder(Span::DUMMY)
+}
 
 /// Punctuators, longest first (maximal munch).
 pub const PUNCTUATORS: &[&str] = &[
@@ -129,11 +137,20 @@ struct Lexer<'a> {
     /// runs) instead of GLSL literals. Only used by [`can_join`], to stay safe
     /// with preprocessors that use pp-numbers (e.g. Mesa's glcpp).
     pp_numbers: bool,
+    remaining: usize,
     _src: &'a str,
 }
 
 /// Tokenize a GLSL source.
 pub fn lex(src: &str) -> LexOutput {
+    if src.len() > MAX_SOURCE_BYTES {
+        return LexOutput {
+            tokens: Vec::new(),
+            diagnostics: vec![source_limit()],
+            comment_count: 0,
+            directive_like_comments: Vec::new(),
+        };
+    }
     let sb = src.as_bytes();
     let mut b = Vec::with_capacity(sb.len());
     let mut offs = Vec::with_capacity(sb.len() + 1);
@@ -164,6 +181,7 @@ pub fn lex(src: &str) -> LexOutput {
         comments: 0,
         directive_like_comments: Vec::new(),
         pp_numbers: false,
+        remaining: MAX_TOKENS,
         _src: src,
     };
     let mut tokens = Vec::new();
@@ -172,10 +190,16 @@ pub fn lex(src: &str) -> LexOutput {
         if lx.pos >= lx.b.len() {
             break;
         }
+        if !lx.reserve_token() {
+            break;
+        }
         if lx.at_line_start && lx.b[lx.pos] == b'#' {
             let d = lx.directive();
             tokens.push(Token { tok: Tok::Directive(Box::new(d.0)), span: d.1, ws_before: ws });
             lx.at_line_start = true;
+            if lx.diags.last().is_some_and(|d| d.code == "token-count-limit") {
+                break;
+            }
             continue;
         }
         lx.at_line_start = false;
@@ -282,6 +306,18 @@ impl Lexer<'_> {
             if c == b'\\' && i < end && !Self::is_newline(self.b[i]) { i += 1; }
         }
         (i, false)
+    }
+
+    fn reserve_token(&mut self) -> bool {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            return true;
+        }
+        let sp = self.span(self.pos, self.pos);
+        self.diags.push(Diagnostic::error(
+            Category::Lexical, "token-count-limit", "GLSL source exceeds 100,000 tokens",
+        ).with_span_placeholder(sp));
+        false
     }
 
     fn token(&mut self, ws_before: bool) -> Token {
@@ -420,6 +456,9 @@ impl Lexer<'_> {
             if self.pos >= self.b.len() || Self::is_newline(self.peek(0)) {
                 break;
             }
+            if !self.reserve_token() {
+                break;
+            }
             tokens.push(self.token(ws));
         }
         let end = self.pos;
@@ -521,6 +560,7 @@ fn lexes_as_pair(s: &str, a: &str, b: &str, pp_numbers: bool) -> bool {
         comments: 0,
         directive_like_comments: Vec::new(),
         pp_numbers,
+        remaining: usize::MAX,
         _src: "",
     };
     let mut toks = Vec::new();

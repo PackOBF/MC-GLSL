@@ -18,7 +18,13 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::diag::{Category, Diagnostic, LineIndex};
-use crate::lexer::{lex, RawDirective, Tok, Token};
+use crate::lexer::{lex, RawDirective, Tok, Token, MAX_SOURCE_BYTES};
+
+const MAX_INCLUDE_DEPTH: usize = 64;
+const MAX_FILES: usize = 1025;
+const MAX_MACRO_DEPTH: usize = 64;
+const MAX_MACRO_PARAMS: usize = 256;
+const MAX_CONDITION_DEPTH: usize = 128;
 use crate::literal::{classify, Number};
 
 /// Where an output token comes from.
@@ -129,7 +135,7 @@ struct Cond {
 
 struct Pp<'a, 'b> {
     opts: &'b mut PpOptions<'a>,
-    macros: HashMap<String, Macro>,
+    macros: HashMap<String, Rc<Macro>>,
     files: Vec<PpFile>,
     out: String,
     map: Vec<(u32, Origin)>,
@@ -137,6 +143,9 @@ struct Pp<'a, 'b> {
     indeterminate: Vec<(Origin, String)>,
     budget: usize,
     depth: usize,
+    bytes_left: usize,
+    stopped: bool,
+    paste_bytes_left: usize,
     /// Predefined names (known to be defined); every other `GL_*` name is
     /// implementation-dependent.
     known_gl: Vec<String>,
@@ -169,6 +178,9 @@ pub(crate) fn preprocess(root_id: &str, root: &str, opts: &mut PpOptions<'_>) ->
         indeterminate: Vec::new(),
         budget,
         depth: 0,
+        bytes_left: MAX_SOURCE_BYTES,
+        stopped: false,
+        paste_bytes_left: MAX_SOURCE_BYTES,
         known_gl,
     };
     let predefined = pp.opts.predefined.clone();
@@ -182,7 +194,7 @@ pub(crate) fn preprocess(root_id: &str, root: &str, opts: &mut PpOptions<'_>) ->
                     .collect()
             })
             .unwrap_or_default();
-        pp.macros.insert(k, Macro { params: None, body });
+        pp.macros.insert(k, Rc::new(Macro { params: None, body }));
     }
     pp.file(root_id, root, None);
     PpResult {
@@ -222,6 +234,37 @@ impl Pp<'_, '_> {
     }
 
     fn file(&mut self, id: &str, text: &str, parent: Option<(u32, u32)>) {
+        let file_limit = self.files.len() >= MAX_FILES || text.len() > self.bytes_left;
+        if file_limit || self.depth > MAX_INCLUDE_DEPTH {
+            // Point to the import in its parent. On an oversized root keep a
+            // minimal origin record for the diagnostic mapper.
+            let (file, offset) = parent.unwrap_or((0, 0));
+            if parent.is_none() {
+                self.files.push(PpFile {
+                    id: id.to_owned(),
+                    text: String::new(),
+                    parent,
+                    lines: LineIndex::new(""),
+                });
+            }
+            let o = self.origin(file, offset);
+            if file_limit {
+                self.unsure(
+                    o,
+                    "validation exceeds the combined include size or file count limit".into(),
+                );
+            } else {
+                self.error(
+                    o,
+                    Category::Preprocessing,
+                    "include-depth",
+                    format!("include nesting too deep at `{id}`"),
+                );
+            }
+            self.stopped = true;
+            return;
+        }
+        self.bytes_left -= text.len();
         let fi = self.files.len() as u32;
         self.files.push(PpFile {
             id: id.to_string(),
@@ -229,15 +272,6 @@ impl Pp<'_, '_> {
             parent,
             lines: LineIndex::new(text),
         });
-        if self.depth > 64 {
-            self.error(
-                self.origin(fi, 0),
-                Category::Preprocessing,
-                "include-depth",
-                format!("include nesting too deep at `{id}`"),
-            );
-            return;
-        }
         let lexed = lex(text);
         if let Some(d) = lexed.diagnostics.into_iter().find(Diagnostic::is_error) {
             let offset = d.location.as_ref().map_or(0, |l| l.span.start);
@@ -252,6 +286,9 @@ impl Pp<'_, '_> {
         let mut pending: Vec<PTok> = Vec::new();
         let active = |s: &[Cond]| s.last().map_or(true, |c| c.active);
         for t in &toks {
+            if self.stopped {
+                return;
+            }
             let Tok::Directive(d) = &t.tok else {
                 if active(&stack) {
                     pending.push(self.ptok(t, fi));
@@ -374,6 +411,9 @@ impl Pp<'_, '_> {
                     line.push(' ');
                     line.push_str(t.text());
                 }
+                if !self.reserve_output(line.len() + 2, &o) {
+                    return;
+                }
                 if !self.out.is_empty() && !self.out.ends_with('\n') {
                     self.out.push('\n');
                 }
@@ -425,7 +465,7 @@ impl Pp<'_, '_> {
                 match r {
                     Ok((id, text)) => {
                         self.depth += 1;
-                        self.file(&id, &text, Some((fi, d.span.start)));
+                        crate::grow(|| self.file(&id, &text, Some((fi, d.span.start))));
                         self.depth -= 1;
                     }
                     Err(e) => self.error(
@@ -473,6 +513,13 @@ impl Pp<'_, '_> {
                         break;
                     }
                     Some(t) if t.ident().is_some() => {
+                        if ps.len() == MAX_MACRO_PARAMS {
+                            self.unsure(
+                                o,
+                                "macro parameter count exceeds the validation limit".into(),
+                            );
+                            return;
+                        }
                         ps.push(t.text().to_string());
                         i += 1;
                         if rest.get(i).is_some_and(|t| t.is_punct(",")) {
@@ -528,7 +575,7 @@ impl Pp<'_, '_> {
                 );
             }
         }
-        self.macros.insert(name, m);
+        self.macros.insert(name, Rc::new(m));
     }
 
     /// Evaluate the condition of `#if`/`#ifdef`/`#ifndef`/`#elif`.
@@ -545,10 +592,10 @@ impl Pp<'_, '_> {
                 // Replace `defined X` / `defined(X)` first.
                 let toks: Vec<PTok> = d.tokens.iter().map(|t| self.ptok(t, fi)).collect();
                 let toks = self.replace_defined(toks, &o)?;
-                let expanded = self.expand(toks.into(), &o, true)?;
+                let expanded = self.expand(toks.into(), &o, true, 0)?;
                 let expanded = self.replace_defined(expanded, &o)?;
                 let mut ev = Eval { t: &expanded, i: 0 };
-                match ev.expr() {
+                match ev.expr(0) {
                     Ok(v) if ev.i == expanded.len() => Some(v != 0),
                     Ok(_) | Err(EvalErr::Syntax) => {
                         self.error(
@@ -625,14 +672,29 @@ impl Pp<'_, '_> {
     }
 
     /// Expand and emit pending text tokens.
+    fn reserve_output(&mut self, len: usize, o: &Origin) -> bool {
+        if len <= MAX_SOURCE_BYTES - self.out.len() {
+            return true;
+        }
+        self.unsure(
+            o.clone(),
+            "preprocessed validation output exceeds 4 MiB".into(),
+        );
+        self.stopped = true;
+        false
+    }
+
     fn flush(&mut self, pending: &mut Vec<PTok>) {
         if pending.is_empty() {
             return;
         }
         let toks = std::mem::take(pending);
         let o = toks[0].origin.clone();
-        if let Some(out) = self.expand(toks.into(), &o, false) {
+        if let Some(out) = self.expand(toks.into(), &o, false, 0) {
             for t in out {
+                if !self.reserve_output(t.text.len() + 1, &t.origin) {
+                    return;
+                }
                 if !self.out.is_empty() && !self.out.ends_with('\n') {
                     self.out.push(' ');
                 }
@@ -663,10 +725,24 @@ impl Pp<'_, '_> {
 
     /// Prosser's macro expansion with hide sets. `None` if the result is
     /// not certain (recorded) or the budget is exhausted.
-    fn expand(&mut self, mut input: VecDeque<PTok>, o: &Origin, in_if: bool) -> Option<Vec<PTok>> {
+    fn expand(
+        &mut self,
+        mut input: VecDeque<PTok>,
+        o: &Origin,
+        in_if: bool,
+        depth: usize,
+    ) -> Option<Vec<PTok>> {
+        if depth >= MAX_MACRO_DEPTH {
+            self.unsure(
+                o.clone(),
+                "macro argument nesting exceeds the validation limit".into(),
+            );
+            return None;
+        }
         let mut out = Vec::new();
         while let Some(t) = input.pop_front() {
             if self.budget == 0 {
+                self.stopped = true;
                 self.unsure(
                     o.clone(),
                     "macro expansion exceeds the validation size limit".into(),
@@ -716,11 +792,26 @@ impl Pp<'_, '_> {
                 out.push(PTok { painted: true, ..t });
                 continue;
             }
+            if t.hs.len() >= MAX_MACRO_DEPTH {
+                self.unsure(
+                    t.origin.clone(),
+                    "macro expansion nesting exceeds the validation limit".into(),
+                );
+                return None;
+            }
             let mname = t.text.clone();
             let mo = Origin {
                 macro_name: t.origin.macro_name.clone().or(Some(mname.clone())),
                 ..t.origin.clone()
             };
+            if m.body.len() > self.budget {
+                self.unsure(
+                    o.clone(),
+                    "macro expansion exceeds the validation size limit".into(),
+                );
+                self.stopped = true;
+                return None;
+            }
             match &m.params {
                 None => {
                     let mut hs = (*t.hs).clone();
@@ -737,10 +828,7 @@ impl Pp<'_, '_> {
                             painted: false,
                         })
                         .collect();
-                    let body = self.paste(body, &mo)?;
-                    for b in body.into_iter().rev() {
-                        input.push_front(b);
-                    }
+                    self.enqueue(body, &mut input, &mo)?;
                 }
                 Some(params) => {
                     if !input.front().is_some_and(|n| n.is("(")) {
@@ -760,7 +848,7 @@ impl Pp<'_, '_> {
                     input.pop_front();
                     // Collect arguments.
                     let mut args: Vec<Vec<PTok>> = vec![Vec::new()];
-                    let mut depth = 0usize;
+                    let mut arg_depth = 0usize;
                     let rparen;
                     loop {
                         let Some(a) = input.pop_front() else {
@@ -770,15 +858,26 @@ impl Pp<'_, '_> {
                             );
                             return None;
                         };
+                        self.budget = match self.budget.checked_sub(1) {
+                            Some(remaining) => remaining,
+                            None => {
+                                self.unsure(
+                                    o.clone(),
+                                    "macro argument exceeds the validation size limit".into(),
+                                );
+                                self.stopped = true;
+                                return None;
+                            }
+                        };
                         if a.is("(") {
-                            depth += 1;
+                            arg_depth += 1;
                         } else if a.is(")") {
-                            if depth == 0 {
+                            if arg_depth == 0 {
                                 rparen = a;
                                 break;
                             }
-                            depth -= 1;
-                        } else if a.is(",") && depth == 0 {
+                            arg_depth -= 1;
+                        } else if a.is(",") && arg_depth == 0 {
                             args.push(Vec::new());
                             continue;
                         }
@@ -811,6 +910,14 @@ impl Pp<'_, '_> {
                     // Substitute.
                     let mut body: Vec<PTok> = Vec::new();
                     for (bi, (s, k)) in m.body.iter().enumerate() {
+                        if body.len() >= self.budget {
+                            self.unsure(
+                                o.clone(),
+                                "macro expansion exceeds the validation size limit".into(),
+                            );
+                            self.stopped = true;
+                            return None;
+                        }
                         let pasted = m.body.get(bi + 1).is_some_and(|n| &*n.0 == "##")
                             || (bi > 0 && &*m.body[bi - 1].0 == "##");
                         if let Some(pi) = (*k == K::Ident)
@@ -820,10 +927,13 @@ impl Pp<'_, '_> {
                             let arg = if pasted {
                                 Some(args[pi].clone())
                             } else {
-                                crate::grow(|| self.expand(args[pi].clone().into(), o, in_if))
+                                crate::grow(|| {
+                                    self.expand(args[pi].clone().into(), o, in_if, depth + 1)
+                                })
                             };
                             let arg = arg?;
                             if body.len() + arg.len() > self.budget {
+                                self.stopped = true;
                                 self.unsure(
                                     o.clone(),
                                     "macro expansion exceeds the validation size limit".into(),
@@ -836,7 +946,11 @@ impl Pp<'_, '_> {
                             }
                             for a in arg {
                                 let mut hs2 = (*a.hs).clone();
-                                hs2.extend(hs.iter().cloned());
+                                for h in hs.iter() {
+                                    if !hs2.contains(h) {
+                                        hs2.push(h.clone());
+                                    }
+                                }
                                 body.push(PTok {
                                     origin: mo.clone(),
                                     hs: Rc::new(hs2),
@@ -853,14 +967,30 @@ impl Pp<'_, '_> {
                             });
                         }
                     }
-                    let body = self.paste(body, &mo)?;
-                    for b in body.into_iter().rev() {
-                        input.push_front(b);
-                    }
+                    self.enqueue(body, &mut input, &mo)?;
                 }
             }
         }
         Some(out)
+    }
+
+    fn enqueue(&mut self, body: Vec<PTok>, input: &mut VecDeque<PTok>, o: &Origin) -> Option<()> {
+        if body.len() + input.len() > self.budget {
+            self.unsure(
+                o.clone(),
+                "macro expansion exceeds the validation size limit".into(),
+            );
+            self.stopped = true;
+            return None;
+        }
+        // Charge substitution work as well as consuming its resulting tokens:
+        // token pasting can collapse a large replacement list to one token.
+        self.budget -= body.len();
+        let body = self.paste(body, o)?;
+        for token in body.into_iter().rev() {
+            input.push_front(token);
+        }
+        Some(())
     }
 
     /// Apply `##` token pasting.
@@ -881,6 +1011,15 @@ impl Pp<'_, '_> {
                     );
                     return None;
                 };
+                let bytes = l.text.len() + r.text.len();
+                if bytes > 64 * 1024 || bytes > self.paste_bytes_left {
+                    self.unsure(
+                        o.clone(),
+                        "macro token pasting exceeds the validation size limit".into(),
+                    );
+                    return None;
+                }
+                self.paste_bytes_left -= bytes;
                 let text = format!("{}{}", l.text, r.text);
                 let lx = lex(&text).tokens;
                 if lx.len() != 1 {
@@ -930,14 +1069,14 @@ impl Eval<'_> {
             false
         }
     }
-    fn expr(&mut self) -> Result<i32, EvalErr> {
-        let c = crate::grow(|| self.binary(0))?;
+    fn expr(&mut self, depth: usize) -> Result<i32, EvalErr> {
+        let c = crate::grow(|| self.binary(0, depth))?;
         if self.eat("?") {
-            let a = crate::grow(|| self.expr())?;
+            let a = crate::grow(|| self.expr(depth + 1))?;
             if !self.eat(":") {
                 return Err(EvalErr::Syntax);
             }
-            let b = crate::grow(|| self.expr())?;
+            let b = crate::grow(|| self.expr(depth + 1))?;
             return Ok(if c != 0 { a } else { b });
         }
         Ok(c)
@@ -957,8 +1096,8 @@ impl Eval<'_> {
             _ => return None,
         })
     }
-    fn binary(&mut self, min: u8) -> Result<i32, EvalErr> {
-        let mut l = self.unary()?;
+    fn binary(&mut self, min: u8, depth: usize) -> Result<i32, EvalErr> {
+        let mut l = self.unary(depth)?;
         while let Some(t) = self.peek() {
             if t.kind != K::Punct {
                 break;
@@ -969,7 +1108,7 @@ impl Eval<'_> {
                 break;
             }
             self.i += 1;
-            let r = self.binary(p + 1)?;
+            let r = self.binary(p + 1, depth)?;
             let overflow = || {
                 EvalErr::Unsure(format!(
                     "overflow or implementation-dependent arithmetic in `#if`: {l} {op} {r}"
@@ -999,25 +1138,30 @@ impl Eval<'_> {
         }
         Ok(l)
     }
-    fn unary(&mut self) -> Result<i32, EvalErr> {
+    fn unary(&mut self, depth: usize) -> Result<i32, EvalErr> {
+        if depth >= MAX_CONDITION_DEPTH {
+            return Err(EvalErr::Unsure(
+                "`#if` nesting exceeds the validation limit".into(),
+            ));
+        }
         let Some(t) = self.peek().cloned() else {
             return Err(EvalErr::Syntax);
         };
         self.i += 1;
         match (t.kind, &*t.text) {
             (K::Punct, "(") => {
-                let v = crate::grow(|| self.expr())?;
+                let v = crate::grow(|| self.expr(depth + 1))?;
                 if !self.eat(")") {
                     return Err(EvalErr::Syntax);
                 }
                 Ok(v)
             }
-            (K::Punct, "-") => crate::grow(|| self.unary())?
+            (K::Punct, "-") => crate::grow(|| self.unary(depth + 1))?
                 .checked_neg()
                 .ok_or_else(|| EvalErr::Unsure("overflow in `#if` unary negation".into())),
-            (K::Punct, "+") => crate::grow(|| self.unary()),
-            (K::Punct, "!") => Ok(i32::from(crate::grow(|| self.unary())? == 0)),
-            (K::Punct, "~") => Ok(!crate::grow(|| self.unary())?),
+            (K::Punct, "+") => crate::grow(|| self.unary(depth + 1)),
+            (K::Punct, "!") => Ok(i32::from(crate::grow(|| self.unary(depth + 1))? == 0)),
+            (K::Punct, "~") => Ok(!crate::grow(|| self.unary(depth + 1))?),
             (K::Number, s) => match classify(s) {
                 Ok(Number::Int(i)) => match i.value {
                     Some(v) if !i.unsigned && v <= i32::MAX as u32 => Ok(v as i32),

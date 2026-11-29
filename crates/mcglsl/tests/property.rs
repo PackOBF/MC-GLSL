@@ -31,6 +31,7 @@ fn opts() -> ParseOptions {
 }
 
 fn check(src: &str) -> bool {
+    let _ = mcglsl::lexer::lex(src);
     let Ok(sh) = parse(src, &opts()) else { return false };
     let n = normalize(&sh);
     for style in [PrintStyle::Minified, PrintStyle::Pretty] {
@@ -44,6 +45,20 @@ fn check(src: &str) -> bool {
     let mut stage = sh.clone();
     stage.kind = mcglsl::SourceKind::Stage(mcglsl::ShaderStage::Fragment);
     check_obfuscation(src, &stage);
+    #[cfg(feature = "validation")]
+    {
+        use mcglsl::validate::{validate_stage, StageSource, ValidationBackend, ValidationContext};
+        let resolver = mcglsl::MemoryResolver::default();
+        let minecraft = mcglsl::McVersion(vec![26, 3]);
+        let context = ValidationContext {
+            name: "generated",
+            minecraft: &minecraft,
+            backend: ValidationBackend::Vulkan,
+            defines: &[],
+            resolver: &resolver,
+        };
+        let _ = validate_stage(StageSource { id: "minecraft:shaders/core/test.fsh", shader: &stage, source: src }, &context);
+    }
     true
 }
 
@@ -58,8 +73,13 @@ fn check_obfuscation(src: &str, sh: &mcglsl::Shader) {
         mcglsl::ShaderGroup::new(vec![mcglsl::GroupFile { id: "t.glsl".into(), shader: sh }], None)
     };
     let before = canonical_units(&one(sh.clone()));
-    for full in [false, true] {
-        let mut o = ObfuscateOptions::for_profile(Profile::Aggressive);
+    for (profile, full) in [
+        (Profile::Conservative, true),
+        (Profile::Balanced, true),
+        (Profile::Aggressive, true),
+        (Profile::Aggressive, false),
+    ] {
+        let mut o = ObfuscateOptions::for_profile(profile);
         if !full {
             o.transforms = mcglsl::transform::TransformOptions::NONE;
         }
@@ -229,4 +249,49 @@ fn mutated_corpus_files() {
     }
     eprintln!("mutated corpus: {accepted} accepted");
     assert!(accepted > 0);
+}
+
+#[test]
+fn generated_include_graphs() {
+    use mcglsl::resolve::{expand_imports, ExpandOptions, ImportStyle};
+    const ROOT: &str = "minecraft:shaders/core/test.fsh";
+    let mut rng = Rng(0x7D06F0D9BE580D97);
+    let iterations = std::env::var("MCGLSL_INCLUDE_FUZZ_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(150);
+    for _ in 0..iterations {
+        let count = 2 + rng.below(75);
+        for (style, directive) in [(ImportStyle::MojImport, "moj_import"), (ImportStyle::Shaderc, "include")] {
+            let mut resolver = mcglsl::MemoryResolver::new();
+            let edges = rng.below(4);
+            for i in 0..count {
+                let mut text = format!("float value{i};\n");
+                for edge in 0..edges {
+                    let to = if edge == 0 { i + 1 } else { rng.below(count + 1) };
+                    if to < count {
+                        text.push_str(&format!("#{directive} <node{to}.glsl>\n"));
+                    }
+                }
+                resolver.insert(format!("minecraft:shaders/include/node{i}.glsl"), text);
+            }
+            let src = format!("#version 450\n#{directive} <node0.glsl>\nvoid main(){{}}");
+            let options = ExpandOptions::for_style(style);
+            match expand_imports(ROOT, &src, &resolver, &options) {
+                Ok(result) => assert!(result.source.contains("void main()")),
+                Err(d) => assert!(d.0.iter().all(|d| matches!(d.code, "include-depth" | "include-cycle" | "include-count-limit"))),
+            }
+            #[cfg(feature = "validation")]
+            if style == ImportStyle::Shaderc {
+                use mcglsl::validate::{validate_stage, StageSource, ValidationBackend, ValidationContext};
+                let shader = parse(&src, &ParseOptions::for_path(ROOT)).unwrap();
+                let minecraft = mcglsl::McVersion(vec![26, 3]);
+                let context = ValidationContext {
+                    name: "generated includes",
+                    minecraft: &minecraft,
+                    backend: ValidationBackend::Vulkan,
+                    defines: &[],
+                    resolver: &resolver,
+                };
+                let _ = validate_stage(StageSource { id: ROOT, shader: &shader, source: &src }, &context);
+            }
+        }
+    }
 }
