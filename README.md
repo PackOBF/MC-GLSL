@@ -1,5 +1,14 @@
 # MC-GLSL
 
+> [!WARNING]
+> This Project has been developed by AI Agents, I ([Misieur](https://github.com/misieur)) started coing in Rust in January 2026 (as far as I know), I do know how to code in Rust. However almost all of the code in this project hasn't been manually reviewed by a human. This project is for PackOBF, I am confident that this isn't a big issue as nowadays AI Agents are able to write high quality code that have very few bugs. In scenarios that allows AI Agents to easily verify, test each changes and with the help of the Rust programming language, the code can actually be safe. Beginning after this sentence, all of the code in this repository was written by AI.
+
+---
+
+> **AI development disclosure.** AI coding agents built MC-GLSL under Misieur’s direction, following the project requirements in `AGENTS.md` and using the existing vanilla shader corpus and resource-pack launcher. They studied general-purpose GLSL tools and the GLSL specification, then wrote a Rust parser and printer that retain Minecraft’s imports and conditional branches. They kept semantic validation opt-in and minification specific to printing the existing AST. For obfuscation, they developed separate AST transformations to reduce source and raw DEFLATE size with shader behavior, numerical accuracy, and runtime performance as constraints. [Project brief](AGENTS.md) · [Research notes](docs/RESEARCH.md)
+>
+> The agents inspected generated shaders, checked AST round trips and idempotence across the vanilla corpus, and tested transformed shaders with glslang, isolated Minecraft clients, and a GPU comparison harness. They measured source and raw DEFLATE sizes per shader and benchmarked output against other GLSL tools. In-game testing covered selected scenes and compilation variants, and the GPU comparison harness tested OpenGL contexts. [Test results](#test-infrastructure-and-recorded-results) · [Known limitations](docs/LIMITATIONS.md)
+
 MC-GLSL is a Rust parser, printer, minifier, and obfuscator for Minecraft Java Edition resource-pack shaders. It handles core shaders, post-processing stages, and shared includes. The `mcglsl` library exposes the AST and transformation APIs. The `mcglsl-cli` crate builds the `mcglsl` executable and runs corpus checks. [Library crate](crates/mcglsl/) · [CLI crate](crates/mcglsl-cli/)
 
 Parsing checks syntax and retains imports and conditional branches. Pretty printing and lossless minification share the same AST printer. Obfuscation transforms the AST before printing it and prioritizes smaller source and raw DEFLATE sizes. Optional semantic validation runs only when requested.
@@ -142,6 +151,8 @@ The latest size-history comparison against the type-pass review snapshot saved *
 
 ## License and attribution
 
-The workspace declares **MIT OR Apache-2.0**. The project implements its own Rust lexer, parser, AST, printer and obfuscator. glsl-lang, glsl, and Shader Minifier informed the design. The research notes record the inspected revisions and licenses. Shader Minifier (Apache-2.0) and glslx (MIT) also run as external benchmarks. The vanilla corpus contains Minecraft assets from Mojang's client distributions. [Research and upstream provenance](docs/RESEARCH.md) · [Benchmark provenance](tools/bench/README.md) · [Minecraft asset provenance](docs/MINECRAFT_CONTEXT.md#evidence-and-verification)
+MC-GLSL’s original code and documentation are licensed under the **MIT License**. [License text](LICENSE.md)
+
+The project implements its own Rust lexer, parser, AST, printer and obfuscator. glsl-lang, glsl, and Shader Minifier informed the design. The research notes record the inspected revisions and licenses. Shader Minifier (Apache-2.0) and glslx (MIT) also run as external benchmarks. The vanilla corpus contains Minecraft assets from Mojang's client distributions. [Research and upstream provenance](docs/RESEARCH.md) · [Benchmark provenance](tools/bench/README.md) · [Minecraft asset provenance](docs/MINECRAFT_CONTEXT.md#evidence-and-verification)
 
 The core uses `stacker` and its `psm` dependency (MIT OR Apache-2.0). The CLI uses `serde_json` (MIT OR Apache-2.0) and optionally `libdeflater` and `libdeflate-sys` (Apache-2.0), which bundle libdeflate (MIT). [Dependency lockfile](Cargo.lock)
