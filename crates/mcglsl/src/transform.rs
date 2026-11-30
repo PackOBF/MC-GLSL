@@ -645,7 +645,8 @@ fn is_subroutine(p: &FunctionPrototype) -> bool {
     p.return_type.qualifiers.iter().any(|q| matches!(q, Qualifier::Subroutine(_)))
 }
 
-pub(crate) fn macro_names(shader: &Shader) -> std::collections::HashSet<String> {
+/// Names of every macro the file defines, in any branch (including raw ones).
+pub fn macro_names(shader: &Shader) -> std::collections::HashSet<String> {
     use crate::visit::Visit;
     struct Defines(std::collections::HashSet<String>);
     impl Visit for Defines {

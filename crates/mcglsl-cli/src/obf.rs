@@ -68,53 +68,59 @@ pub fn load_externals(data_dir: &Path) -> Result<Externals, String> {
     for p in entries {
         let d: Value = serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?)
             .map_err(|e| format!("{}: {e}", p.display()))?;
-        for c in d["contexts"].as_array().into_iter().flatten() {
-            let en = &c["external_names"];
-            ext.names.extend(strs(&en["entry_points"]).map(str::to_owned));
-            ext.names.extend(strs(&en["attributes"]).map(str::to_owned));
-            for st in ["vertex", "fragment"] {
-                let s = &en[st];
-                ext.names.extend(strs(&s["uniforms"]).map(str::to_owned));
-                ext.names.extend(strs(&s["samplers"]).map(str::to_owned));
-                add_blocks(&s["uniform_blocks"], &mut ext.names);
-                add_blocks(&s["interface_blocks"], &mut ext.names);
-            }
-            ext.names.extend(strs(&en["vertex"]["inputs"]).map(str::to_owned));
-            ext.fragment_outputs.extend(strs(&en["fragment"]["outputs"]).map(str::to_owned));
-            ext.varyings.extend(strs(&en["vertex"]["outputs"]).map(str::to_owned));
-            ext.varyings.extend(strs(&en["fragment"]["inputs"]).map(str::to_owned));
-            if let Some(o) = c["configured_resources"].as_object() {
-                ext.names.extend(o.keys().cloned());
-            }
-            if let Some(o) = c["post_uniform_block_members"].as_object() {
-                for (k, v) in o {
-                    ext.names.insert(k.clone());
-                    ext.names.extend(strs(v).map(str::to_owned));
-                }
-            }
-            if let Some(o) = c["vertex_bindings"].as_object() {
-                for b in o.values() {
-                    ext.names.extend(strs(&b["attributes"]).map(str::to_owned));
-                }
-            }
-            if let Some(o) = c["defines"].as_object() {
-                ext.defines.extend(o.keys().cloned());
-            }
+        add_inventory(&d, &mut ext);
+    }
+    Ok(ext)
+}
+
+/// Add the externally visible names of one version inventory
+/// (`data/minecraft/<version>.json`).
+pub fn add_inventory(d: &Value, ext: &mut Externals) {
+    for c in d["contexts"].as_array().into_iter().flatten() {
+        let en = &c["external_names"];
+        ext.names.extend(strs(&en["entry_points"]).map(str::to_owned));
+        ext.names.extend(strs(&en["attributes"]).map(str::to_owned));
+        for st in ["vertex", "fragment"] {
+            let s = &en[st];
+            ext.names.extend(strs(&s["uniforms"]).map(str::to_owned));
+            ext.names.extend(strs(&s["samplers"]).map(str::to_owned));
+            add_blocks(&s["uniform_blocks"], &mut ext.names);
+            add_blocks(&s["interface_blocks"], &mut ext.names);
         }
-        if let Some(o) = d["vertex_formats"].as_object() {
-            for v in o.values() {
+        ext.names.extend(strs(&en["vertex"]["inputs"]).map(str::to_owned));
+        ext.fragment_outputs.extend(strs(&en["fragment"]["outputs"]).map(str::to_owned));
+        ext.varyings.extend(strs(&en["vertex"]["outputs"]).map(str::to_owned));
+        ext.varyings.extend(strs(&en["fragment"]["inputs"]).map(str::to_owned));
+        if let Some(o) = c["configured_resources"].as_object() {
+            ext.names.extend(o.keys().cloned());
+        }
+        if let Some(o) = c["post_uniform_block_members"].as_object() {
+            for (k, v) in o {
+                ext.names.insert(k.clone());
                 ext.names.extend(strs(v).map(str::to_owned));
             }
         }
-        for b in d["backends"].as_array().into_iter().flatten() {
-            for k in ["global_defines", "conditional_global_defines"] {
-                if let Some(o) = b[k].as_object() {
-                    ext.defines.extend(o.keys().cloned());
-                }
+        if let Some(o) = c["vertex_bindings"].as_object() {
+            for b in o.values() {
+                ext.names.extend(strs(&b["attributes"]).map(str::to_owned));
+            }
+        }
+        if let Some(o) = c["defines"].as_object() {
+            ext.defines.extend(o.keys().cloned());
+        }
+    }
+    if let Some(o) = d["vertex_formats"].as_object() {
+        for v in o.values() {
+            ext.names.extend(strs(v).map(str::to_owned));
+        }
+    }
+    for b in d["backends"].as_array().into_iter().flatten() {
+        for k in ["global_defines", "conditional_global_defines"] {
+            if let Some(o) = b[k].as_object() {
+                ext.defines.extend(o.keys().cloned());
             }
         }
     }
-    Ok(ext)
 }
 
 /// `(vertex id, fragment id)` pairs of a version's contexts, as group ids

@@ -3,6 +3,7 @@
 mod corpus;
 mod measure;
 mod experiment;
+mod metadata;
 mod obf;
 mod pack;
 mod report;
@@ -42,11 +43,18 @@ USAGE:
                                               (compare spirv-dis --raw-id listings; exit 0 if equal, 1 if
                                                different, 2 if inconclusive; -o writes .sem files on differences)
   mcglsl process-pack <pack-dir> <out-dir> [--style pretty|minified] [--mc-version V] [--force]
-                      [--vanilla-dir DIR] [--assume-complete]
-                      [--obfuscate [--profile P] [--data DIR] [--map map.json]
+                      [--metadata FILE | --vanilla-dir DIR | --no-metadata] [--data DIR]
+                      [--assume-complete]
+                      [--obfuscate [--profile P] [--map map.json]
                        [--transforms +name,-name,...] [--name-order alphabetic|text-frequency]
                        [--preserve NAME,...]]
-                                              (defaults to minified; --obfuscate emits minified obfuscated shaders)
+                                              (defaults to minified; --obfuscate emits minified obfuscated shaders;
+                                               vanilla context comes from the metadata embedded for the version
+                                               unless --metadata or --vanilla-dir selects another source;
+                                               --data DIR replaces the embedded inventories)
+  mcglsl export-metadata [--corpus DIR] [--data DIR] [--out DIR] [--only VERSION] [--check]
+                                              (regenerate the pack metadata embedded in the binary from the
+                                               vanilla corpus and data/minecraft; --check exits 1 if stale)
   mcglsl corpus [--corpus DIR] [--data DIR] [--out DIR] [--reports DIR] [--no-compiler]
                 [--glslang PATH] [--jobs N] [--only VERSION] [--transforms +name,-name,...]
   mcglsl report-diff <old.json> <new.json>
@@ -72,7 +80,7 @@ impl Args {
         const VALUED: &[&str] = &[
             "--mc-version", "--style", "-o", "--corpus", "--data", "--out", "--reports", "--glslang", "--jobs", "--only",
             "--root", "--define", "--profile", "--map", "--transforms", "--name-order", "--preserve", "--base", "--variant",
-            "--version", "--context", "--pack", "--vanilla-dir",
+            "--version", "--context", "--pack", "--vanilla-dir", "--metadata",
         ];
         let mut pos = Vec::new();
         let mut flags = Vec::new();
@@ -268,8 +276,8 @@ fn obfuscate_tree(
     roots: &[(PathBuf, String)],
     args: &Args,
     mc: Option<&McVersion>,
+    (mut ext, pairs): (mcglsl::Externals, Vec<(String, String)>),
 ) -> Result<ObfuscatedTree, String> {
-    let (mut ext, pairs) = obf_context(args, mc);
     let mut files = Vec::new();
     let mut failed = Vec::new();
     let mut rels = std::collections::HashMap::new();
@@ -358,7 +366,7 @@ fn cmd_obfuscate(args: &Args) -> Result<ExitCode, String> {
                 return Err("output directory must not be inside the input".into());
             }
         }
-        let (files, stats, failed) = obfuscate_tree(&roots, args, mc.as_ref())?;
+        let (files, stats, failed) = obfuscate_tree(&roots, args, mc.as_ref(), obf_context(args, mc.as_ref()))?;
         for (id, rel, text) in &files {
             let ns = id.split_once(':').map_or("minecraft", |x| x.0);
             let base = if path.join("shaders").is_dir() { out.clone() } else { out.join("assets").join(ns) };
@@ -390,7 +398,7 @@ fn cmd_obfuscate(args: &Args) -> Result<ExitCode, String> {
         None => (Vec::new(), None),
     };
     let text = if let Some(tid) = target_id {
-        let (files, stats, failed) = obfuscate_tree(&roots, args, mc.as_ref())?;
+        let (files, stats, failed) = obfuscate_tree(&roots, args, mc.as_ref(), obf_context(args, mc.as_ref()))?;
         write_map(args, &stats)?;
         match files.into_iter().find(|f| f.0 == tid) {
             Some(f) => f.2,
@@ -499,7 +507,7 @@ fn cmd_process_pack(args: &Args) -> Result<ExitCode, String> {
         let (outs, stats, errors) = if open {
             pack::process_open_tree(&inp, &roots, args, mc.as_ref(), style)?
         } else {
-            obfuscate_tree(&roots, args, mc.as_ref())?
+            obfuscate_tree(&roots, args, mc.as_ref(), pack::context(args, mc.as_ref()))?
         };
         for f in &errors {
             eprintln!("parse error (copied unchanged): {f}");
@@ -648,6 +656,7 @@ fn main() -> ExitCode {
         Some("report-diff") => report::diff(&args),
         Some("size") => cmd_size(&args),
         Some("obf-experiment") => experiment::run(&args),
+        Some("export-metadata") => metadata::command(&args),
         Some("spirv-sem") => cmd_spirv_sem(&args),
         _ => {
             eprintln!("{USAGE}");

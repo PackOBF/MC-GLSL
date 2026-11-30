@@ -215,6 +215,11 @@ pub struct Externals {
     /// Macro names the game or backend may define (context defines, backend
     /// global and conditional defines). Never renamed.
     pub defines: BTreeSet<String>,
+    /// Spellings that new names must avoid without preserving identities
+    /// that happen to share them, for example every symbol spelling of
+    /// unseen files summarized by pack metadata. In a full group these
+    /// spellings come from the preserved identities of those files.
+    pub reserved: BTreeSet<String>,
 }
 
 /// Why an identity keeps its name.
@@ -827,6 +832,7 @@ fn plan_renames(
     forbidden.extend(ext.varyings.iter().cloned());
     forbidden.extend(ext.fragment_outputs.iter().cloned());
     forbidden.extend(ext.defines.iter().cloned());
+    forbidden.extend(ext.reserved.iter().cloned());
     forbidden.extend(opts.preserve.iter().cloned());
     // Every spelling in the group (fields, swizzles, layout ids, ...): a
     // macro must not take any of them.

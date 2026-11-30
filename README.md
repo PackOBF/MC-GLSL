@@ -47,6 +47,7 @@ shader="$root/shaders/core/entity.fsh"
 "$mcglsl" process-pack /path/to/pack out/minified-pack --mc-version 1.21.4
 "$mcglsl" process-pack /path/to/pack out/obfuscated-pack --mc-version 1.21.4 \
   --obfuscate --profile conservative --map out/pack-map.json
+"$mcglsl" export-metadata --check   # embedded pack metadata matches the corpus
 
 cargo run --release -p mcglsl-cli --features validation -- \
   validate "$shader" --version 1.21.4 --json
@@ -60,7 +61,7 @@ cargo run --release -p mcglsl-cli --features validation -- \
 
 `parse --json` emits diagnostics and `parse --ast` emits the normalized AST. Use them in separate calls for a JSON-only stream. `validate --version` checks matching registered contexts. Use `--context ID` to select one or `--pack DIR` to supply resource-pack overrides. `expand` emits development-time compiler input using version-specific import rules and the supplied defines. `spirv-sem` compares `spirv-dis --raw-id` listings and returns 0 for equal, 1 for different, or 2 for inconclusive.
 
-A single-file `obfuscate` call under a `shaders/` tree analyzes the tree and emits only the requested file. Directory obfuscation emits shader files. `process-pack` copies the pack and treats its shaders as overrides over matching vanilla assets. It uses vanilla shaders for analysis and leaves them out of the output. Include files and potentially unsafe importers are copied byte for byte, and stage interfaces, macro names, and field names are preserved so untouched vanilla shaders can still use the overrides. Use `--mc-version` to select the target explicitly and `--vanilla-dir` to supply a version directory containing `shaders/` when the matching corpus is unavailable. [Pack processing and switches](docs/ARCHITECTURE.md#resource-pack-processing)
+A single-file `obfuscate` call under a `shaders/` tree analyzes the tree and emits only the requested file. Directory obfuscation emits shader files. `process-pack` copies the pack and treats its shaders as overrides over matching vanilla assets. It uses vanilla shaders for analysis and leaves them out of the output. Include files and potentially unsafe importers are copied byte for byte, and stage interfaces, macro names, and field names are preserved so untouched vanilla shaders can still use the overrides. The vanilla context comes from compact per-version metadata embedded in the binary, so `process-pack` runs offline without the corpus, the repository or a Minecraft installation. Use `--mc-version` to select the target explicitly, `--metadata FILE` to supply an export, or `--vanilla-dir` to analyze a version directory containing `shaders/` instead. Each file kept byte for byte is reported with its reason. [Pack processing and switches](docs/ARCHITECTURE.md#resource-pack-processing) · [Pack metadata](docs/PACK_METADATA.md)
 
 Use `process-pack --assume-complete` for a closed shader set when all cooperating stages and includes are supplied and deployed together. With `--obfuscate`, this enables coordinated rewrites that can change shared symbols. Use separate output directories and fresh paths for rename maps.
 
