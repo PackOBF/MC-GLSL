@@ -16,11 +16,12 @@ use crate::lexer::{can_join, RawDirective, Tok, Token};
 use crate::Shader;
 
 /// Formatting style for a parsed shader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PrintStyle {
     /// Readable, consistently indented GLSL (comments are not preserved).
     Pretty,
     /// Smallest structurally-equivalent spelling.
+    #[default]
     Minified,
 }
 

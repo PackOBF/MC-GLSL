@@ -7,12 +7,18 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = []
+default = ["embedded-metadata"]
+# Resource-pack processing (`mcglsl::pack`) and the metadata export reader.
+pack = ["dep:serde_json"]
+# Embed the per-version vanilla metadata exports (`metadata/*.json`, ~300 KB)
+# so `pack` works without vanilla shader sources.
+embedded-metadata = ["pack"]
 # Opt-in post-parse semantic validation. Never run implicitly.
 validation = []
 
 [dependencies]
 # Grows the stack on demand for deeply nested (possibly adversarial) input.
 stacker = "0.1"
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]

@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use mcglsl::ast::{DirectiveKind, ImportKind};
-use mcglsl::resolve::ImportStyle;
-use mcglsl::{McVersion, ObfuscationStats, PrintStyle, SourceKind};
+use std::sync::Arc;
+
+use mcglsl::pack::metadata;
+use mcglsl::pack::{PackOptions, PackShader, Vanilla};
+use mcglsl::{McVersion, PrintStyle};
 use serde_json::Value;
 
-use crate::{metadata, obf, Args, ObfuscatedTree};
+use crate::{obf, Args, ObfuscatedTree};
 
 type Format = (u64, u64);
 
@@ -108,17 +110,29 @@ pub(super) fn context(args: &Args, mc: Option<&McVersion>) -> (mcglsl::Externals
     (ext, pairs)
 }
 
-/// Where unseen vanilla resources come from.
-pub(super) enum Fallback {
-    /// `--vanilla-dir`: parse the version's shader sources.
-    Sources(PathBuf),
-    /// A metadata export (embedded or `--metadata FILE`).
-    Metadata(Box<metadata::Export>, String),
-    /// No vanilla context; the reason is reported.
-    None(String),
+/// Parse every shader under `<root>/shaders` as `<namespace>:shaders/...`,
+/// adding identifier-like strings of JSON files there to `json_names`.
+fn load_shaders(root: &Path, namespace: &str, json_names: &mut BTreeSet<String>) -> Result<Vec<PackShader>, String> {
+    let mut files = Vec::new();
+    crate::walk_files(&root.join("shaders"), &mut files).map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut out = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        if f.extension().is_some_and(|e| e == "json") {
+            if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(f).unwrap_or_default()) {
+                mcglsl::pack::add_json_strings(&v, json_names);
+            }
+        } else if crate::is_shader_file(f) {
+            let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            out.push(PackShader::parse(format!("{namespace}:{rel}"), &src));
+        }
+    }
+    Ok(out)
 }
 
-pub(super) fn fallback(args: &Args, mc: Option<&McVersion>) -> Result<Fallback, String> {
+/// Where unseen vanilla resources come from: `--vanilla-dir`, `--no-metadata`,
+/// `--metadata FILE`, or the export embedded for the version.
+fn fallback(args: &Args, mc: Option<&McVersion>, json_names: &mut BTreeSet<String>) -> Result<Vanilla, String> {
     if let Some(dir) = args.get("--vanilla-dir") {
         let dir = PathBuf::from(dir);
         if !dir.join("shaders").is_dir() {
@@ -127,13 +141,13 @@ pub(super) fn fallback(args: &Args, mc: Option<&McVersion>) -> Result<Fallback, 
                 dir.display()
             ));
         }
-        return Ok(Fallback::Sources(dir));
+        return Ok(Vanilla::Sources(load_shaders(&dir, "minecraft", json_names)?));
     }
     if args.has("--no-metadata") {
-        return Ok(Fallback::None("disabled by --no-metadata".into()));
+        return Ok(Vanilla::None("disabled by --no-metadata".into()));
     }
     let Some(mc) = mc else {
-        return Ok(Fallback::None(
+        return Ok(Vanilla::None(
             "the Minecraft version is unknown (pass --mc-version or a pack.mcmeta matching one release)".into(),
         ));
     };
@@ -142,18 +156,17 @@ pub(super) fn fallback(args: &Args, mc: Option<&McVersion>) -> Result<Fallback, 
             .map_err(|e| e.to_string())
             .and_then(|t| metadata::Export::from_json(&t));
         return Ok(match loaded {
-            Err(e) => Fallback::None(format!("{path}: {e}")),
-            Ok(e) if &e.minecraft != mc => Fallback::None(format!(
+            Err(e) => Vanilla::None(format!("{path}: {e}")),
+            Ok(e) if &e.minecraft != mc => Vanilla::None(format!(
                 "{path} describes Minecraft {}, not {mc}",
                 e.minecraft
             )),
-            Ok(e) => Fallback::Metadata(Box::new(e), path.to_owned()),
+            Ok(e) => Vanilla::Metadata(Arc::new(e), path.to_owned()),
         });
     }
     Ok(match metadata::embedded_for(mc) {
-        None => Fallback::None(format!("this build has no metadata for Minecraft {mc}")),
-        Some(Err(e)) => Fallback::None(format!("embedded metadata for {mc}: {e}")),
-        Some(Ok(e)) => Fallback::Metadata(Box::new(e), format!("embedded metadata for {mc}")),
+        None => Vanilla::None(format!("this build has no metadata for Minecraft {mc}")),
+        Some(_) => Vanilla::embedded(Some(mc)),
     })
 }
 
@@ -167,50 +180,11 @@ pub(super) fn process_open_tree(
     style: PrintStyle,
 ) -> Result<ObfuscatedTree, String> {
     let (mut ext, _) = context(args, mc);
-    let mut files = Vec::new();
-    let mut failures = Vec::new();
+    let mut shaders = Vec::new();
     for (root, ns) in roots {
-        let (parsed, failed) = obf::load_tree(root, ns, mc, &mut ext.names)?;
-        files.extend(parsed);
-        failures.extend(failed);
+        shaders.extend(load_shaders(root, ns, &mut ext.names)?);
     }
-    let pack_count = files.len();
-    let overridden = |rel: &str| {
-        roots
-            .iter()
-            .any(|(root, ns)| ns == "minecraft" && root.join(rel).exists())
-    };
-    // Metadata stubs carry no preprocessing to scan: their summaries record
-    // opaque preprocessing instead.
-    let mut stub_ids = BTreeSet::new();
-    let mut opaque_ids = std::collections::BTreeMap::new();
-    match fallback(args, mc)? {
-        Fallback::Sources(dir) => {
-            let (fallback, _) = obf::load_tree(&dir, "minecraft", mc, &mut ext.names)?;
-            files.extend(fallback.into_iter().filter(|(id, _)| {
-                let (_, rel) = id.split_once(':').unwrap();
-                !overridden(rel)
-            }));
-        }
-        Fallback::Metadata(export, origin) => {
-            let fb = export.fallback(|rel| !overridden(rel))?;
-            ext.names.extend(export.preserved_names.iter().cloned());
-            ext.reserved.extend(fb.reserved);
-            for (id, why) in &fb.missing {
-                eprintln!("note: {origin}: {id}: {why}; files importing it are kept unchanged");
-            }
-            if args.get("--name-order") == Some("text-frequency") && args.has("--obfuscate") {
-                eprintln!("note: {origin} has no letter frequencies of vanilla files; text-frequency names may differ from --vanilla-dir output");
-            }
-            opaque_ids = fb.opaque;
-            stub_ids.extend(fb.files.iter().map(|(id, _)| id.clone()));
-            files.extend(fb.files);
-        }
-        Fallback::None(why) => eprintln!(
-            "note: no vanilla shader context ({why}); files importing vanilla resources are kept unchanged"
-        ),
-    }
-
+    let vanilla = fallback(args, mc, &mut ext.names)?;
     let has_overlays = std::fs::read(input.join("pack.mcmeta"))
         .ok()
         .and_then(|meta| serde_json::from_slice::<Value>(&meta).ok())
@@ -219,105 +193,29 @@ pub(super) fn process_open_tree(
                 .as_array()
                 .is_some_and(|entries| !entries.is_empty())
         });
-    let mut group = obf::group(files, mc.cloned());
-    let opaque: Vec<_> = group
-        .files
-        .iter()
-        .enumerate()
-        .map(|(f, file)| {
-            if f < pack_count || !stub_ids.contains(&file.id) {
-                metadata::opaque_reasons(&file.shader).into_iter().collect::<Vec<_>>().join(", ")
-            } else {
-                opaque_ids.get(&file.id).cloned().unwrap_or_default()
-            }
-        })
-        .collect();
-    // Why each pack file is copied unchanged (empty if it is printed).
-    let mut kept: Vec<Vec<String>> = (0..pack_count)
-        .map(|f| {
-            let mut why = Vec::new();
-            if !opaque[f].is_empty() {
-                why.push(format!("preprocessing that cannot be modeled ({})", opaque[f]));
-            }
-            if group.imported.contains(&f) {
-                why.push("imported by other shaders (shared include)".into());
-            } else if group.files[f].shader.kind == SourceKind::Include {
-                why.push("include file".into());
-            }
-            why
-        })
-        .collect();
-    let expected_kind = match ImportStyle::for_version(mc) {
-        ImportStyle::MojImport => ImportKind::MojImport,
-        ImportStyle::Shaderc => ImportKind::Include,
+    let opts = PackOptions {
+        minecraft: mc.cloned(),
+        has_overlays,
+        style,
+        obfuscate: if args.has("--obfuscate") { Some(crate::obf_options(args)?) } else { None },
+        cost: Some(obf::deflate_cost()),
     };
-    for unit in &mut group.units {
-        let f = unit.root;
-        let shader = &group.files[f].shader;
-        let imports = shader.imports();
-        if f < pack_count {
-            let why = &mut kept[f];
-            if has_overlays && !imports.is_empty() {
-                why.push("pack.mcmeta declares overlays that may replace imported files".into());
-            }
-            let own = format!("{}: ", group.files[f].id);
-            why.extend(unit.problems.iter().map(|p| p.strip_prefix(&own).unwrap_or(p).to_owned()));
-            if let Some(&o) = unit.files.iter().find(|&&i| i != f && !opaque[i].is_empty()) {
-                why.push(format!("imports {} with preprocessing that cannot be modeled", group.files[o].id));
-            }
-            if !imports.is_empty() && mc.is_none() {
-                why.push("imports cannot be resolved without a Minecraft version".into());
-            } else if imports.iter().any(|d| {
-                matches!(d.kind, DirectiveKind::Import { kind, .. } if kind != expected_kind)
-            }) {
-                why.push("uses an import directive this version does not process".into());
-            }
+    let result = mcglsl::pack::process_overrides(&shaders, &vanilla, &ext, &opts);
+    for note in &result.notes {
+        eprintln!("note: {note}");
+    }
+    let mut outputs = Vec::new();
+    for file in result.files {
+        if !file.kept.is_empty() {
+            eprintln!("kept unchanged: {}: {}", file.id, file.kept.join("; "));
         }
-        // Imported files have potential callers in vanilla and other packs,
-        // even if all callers in the supplied inventory are overridden here.
-        // Protect the entire translation unit from coordinated AST changes.
-        if f >= pack_count || kept.get(f).is_some_and(|w| !w.is_empty()) || !imports.is_empty() {
-            unit.problems
-                .push("pack does not assert a closed shader set".into());
+        if let Some(text) = file.output {
+            let rel = file.id.split_once(':').unwrap().1.to_owned();
+            outputs.push((file.id, rel, text));
         }
     }
-    for (f, why) in kept.iter().enumerate() {
-        if !why.is_empty() {
-            eprintln!("kept unchanged: {}: {}", group.files[f].id, why.join("; "));
-        }
-    }
-
-    let cost = obf::deflate_cost();
-    let (style, stats) = if args.has("--obfuscate") {
-        let mut opts = crate::obf_options(args)?;
-        opts.rename_varyings = false;
-        opts.rename_fragment_outputs = false;
-        opts.rename_fields = false;
-        opts.rename_macros = false;
-        let stats = mcglsl::obfuscate_group(&mut group, &ext, &opts);
-        (PrintStyle::Minified, stats)
-    } else {
-        (style, ObfuscationStats::default())
-    };
-    let outputs = group
-        .files
-        .into_iter()
-        .take(pack_count)
-        .zip(kept)
-        .filter_map(|(file, why)| {
-            if !why.is_empty() {
-                return None;
-            }
-            let (_, rel) = file.id.split_once(':').unwrap();
-            let text = match style {
-                PrintStyle::Minified => mcglsl::print_minified_with_cost(&file.shader, &*cost).0,
-                PrintStyle::Pretty => mcglsl::print(&file.shader, style),
-            };
-            let rel = rel.to_owned();
-            Some((file.id, rel, text))
-        })
-        .collect();
-    Ok((outputs, stats, failures))
+    let failures = result.failed.iter().map(|(id, msg)| format!("{id}: {msg}")).collect();
+    Ok((outputs, result.stats, failures))
 }
 
 #[cfg(test)]

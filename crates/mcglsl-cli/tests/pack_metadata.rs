@@ -206,7 +206,7 @@ fn metadata_matches_sources_across_versions() {
                             }
                             // Include plus one importer (first in path order).
                             let export: serde_json::Value = serde_json::from_str(
-                                &fs::read_to_string(repo().join(format!("crates/mcglsl-cli/metadata/{}.json", v.name)))
+                                &fs::read_to_string(repo().join(format!("crates/mcglsl/metadata/{}.json", v.name)))
                                     .unwrap(),
                             )
                             .unwrap();
@@ -388,7 +388,7 @@ fn missing_or_incompatible_metadata_is_reported() {
         &mcmeta(46, 0),
         &[("shaders/core/a.vsh".into(), importer.into()), ("shaders/core/b.vsh".into(), standalone.into())],
     );
-    let embedded = repo().join("crates/mcglsl-cli/metadata/1.21.4.json");
+    let embedded = repo().join("crates/mcglsl/metadata/1.21.4.json");
     let text = fs::read_to_string(&embedded).unwrap();
     put(work.join("future.json"), &text.replace("\"schema_version\":1", "\"schema_version\":99"));
     put(work.join("garbage.json"), "{not json");

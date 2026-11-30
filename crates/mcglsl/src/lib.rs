@@ -46,6 +46,8 @@ pub mod lexer;
 pub mod literal;
 pub mod normalize;
 pub mod obfuscate;
+#[cfg(feature = "pack")]
+pub mod pack;
 mod parser;
 pub mod print;
 pub mod resolve;

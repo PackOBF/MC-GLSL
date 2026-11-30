@@ -12,35 +12,11 @@ use serde_json::{json, Value};
 
 use crate::measure::deflate_len;
 
-fn is_ident(s: &str) -> bool {
-    let mut c = s.chars();
-    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
-}
-
 fn strs(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-/// Add every identifier-like string (keys and values) of a JSON document.
-pub fn add_json_strings(v: &Value, out: &mut BTreeSet<String>) {
-    match v {
-        Value::String(s) => {
-            if is_ident(s) {
-                out.insert(s.clone());
-            }
-        }
-        Value::Array(a) => a.iter().for_each(|x| add_json_strings(x, out)),
-        Value::Object(o) => {
-            for (k, x) in o {
-                if is_ident(k) {
-                    out.insert(k.clone());
-                }
-                add_json_strings(x, out);
-            }
-        }
-        _ => {}
-    }
-}
+pub use mcglsl::pack::add_json_strings;
 
 fn add_blocks(v: &Value, out: &mut BTreeSet<String>) {
     if let Some(o) = v.as_object() {

@@ -1,5 +1,6 @@
-//! Embed the pack metadata exports (`metadata/<version>.json`) in the binary,
-//! so `process-pack` works without the vanilla corpus or the repository.
+//! Embed the pack metadata exports (`metadata/<version>.json`) in the library
+//! (feature `embedded-metadata`), so pack processing works without the
+//! vanilla corpus or the repository.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -12,6 +13,9 @@ fn main() {
         .unwrap_or_default();
     entries.retain(|p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "json"));
     entries.sort();
+    if std::env::var_os("CARGO_FEATURE_EMBEDDED_METADATA").is_none() {
+        entries.clear();
+    }
     let mut code = String::from("pub static EXPORTS: &[(&str, &str)] = &[\n");
     for p in entries {
         println!("cargo:rerun-if-changed={}", p.display());

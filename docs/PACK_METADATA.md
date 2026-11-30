@@ -1,8 +1,26 @@
 # Pack metadata export
 
-`mcglsl process-pack` treats a resource pack as an override layer on top of vanilla shaders. The vanilla files never reach the output, but they decide which pack files can be rewritten safely and which names new identifiers must avoid. The pack metadata export captures that information for each Minecraft version. The `mcglsl` binary embeds the exports, so `process-pack` runs without a Minecraft installation, a vanilla shader corpus, the repository's `data/` directory or a network connection.
+`mcglsl process-pack` treats a resource pack as an override layer on top of vanilla shaders. The vanilla files never reach the output, but they decide which pack files can be rewritten safely and which names new identifiers must avoid. The pack metadata export captures that information for each Minecraft version. The `mcglsl` library embeds the exports (default feature `embedded-metadata`), so `process-pack` runs without a Minecraft installation, a vanilla shader corpus, the repository's `data/` directory or a network connection.
 
 The source-backed behaviour (`--vanilla-dir`) is the reference. For every rewrite the metadata path supports, it emits the same bytes. [Verification](#verification) lists the checks.
+
+## Library API
+
+`mcglsl::pack` (feature `pack`, enabled by `embedded-metadata`) holds the whole override pipeline, so tools other than the CLI make the same decisions:
+
+```rust
+use mcglsl::pack::{metadata, process_overrides, PackOptions, PackShader, Vanilla};
+
+let shaders: Vec<PackShader> = files.iter().map(|(id, text)| PackShader::parse(id, text)).collect();
+let (mut externals, _) = metadata::embedded_context();          // names the game looks up by string
+// mcglsl::pack::add_json_strings(&pack_shader_json, &mut externals.names);
+let mc = "1.21.4".parse().ok();
+let result = process_overrides(&shaders, &Vanilla::embedded(mc.as_ref()), &externals,
+    &PackOptions { minecraft: mc, obfuscate: Some(mcglsl::ObfuscateOptions::default()), ..Default::default() });
+for file in &result.files { /* file.output: Some(new text) or None (keep bytes), file.kept: reasons */ }
+```
+
+`PackShader::parse` does not depend on the version, so a caller targeting several releases parses once and calls `process_overrides` per version. `Vanilla::Sources` takes parsed vanilla sources instead of metadata.
 
 ## Which commands need what
 
@@ -30,7 +48,7 @@ Pack files always take priority. A pack file at the same resource ID replaces th
 
 ## What the export contains
 
-One JSON file per version, `crates/mcglsl-cli/metadata/<version>.json`. Keys are sorted. Each top-level field and each file entry is on its own line, so diffs stay readable.
+One JSON file per version, `crates/mcglsl/metadata/<version>.json`. Keys are sorted. Each top-level field and each file entry is on its own line, so diffs stay readable.
 
 | Field | Meaning |
 | --- | --- |
@@ -79,7 +97,7 @@ cargo build --release
 cargo build --release                                # embed the new exports
 ```
 
-The command discovers each `vanilla-shaders/vanilla/v*/` directory that contains `shaders/` and needs the matching `data/minecraft/<version>.json`. It skips versions without an inventory and reports them. It reads the corpus without modifying it, uses the same loader as `--vanilla-dir`, checks that each export round-trips through the reader, and prints raw and libdeflate level-12 raw DEFLATE sizes. Output is deterministic. `build.rs` embeds every `crates/mcglsl-cli/metadata/*.json` in the binary, and `tests/pack_metadata.rs::exports_are_current` fails when the exports lag behind the corpus or inventories.
+The command discovers each `vanilla-shaders/vanilla/v*/` directory that contains `shaders/` and needs the matching `data/minecraft/<version>.json`. It skips versions without an inventory and reports them. It reads the corpus without modifying it, uses the same loader as `--vanilla-dir`, checks that each export round-trips through the reader, and prints raw and libdeflate level-12 raw DEFLATE sizes. Output is deterministic. `crates/mcglsl/build.rs` embeds every `crates/mcglsl/metadata/*.json` in the library when the default `embedded-metadata` feature is on, and `tests/pack_metadata.rs::exports_are_current` fails when the exports lag behind the corpus or inventories.
 
 To add a version, run `vanilla-shaders/download_shaders.py`, extract its inventory into `data/minecraft/`, run `export-metadata`, and rebuild.
 
