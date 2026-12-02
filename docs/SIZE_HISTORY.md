@@ -29,15 +29,16 @@ row in either metric.
 | 15 | type-pass review fixes (`docs/REVIEW.md` items 12–18; stricter `spirv_sem`) | 486194 / 239497 | 435054 / 228974 | 389605 / 215821 | 327570 / 198272 | 0 (output byte-identical) | `corpus-typed-review.json` |
 | 16 | `constructor_splats` (B, A) | 486194 / 239497 | 435054 / 228974 | 389317 / 215729 | 327282 / 198193 | 0 | `corpus-r3-1.json` |
 | 17 | `float_initializer_int_literals` (B, A, savings in B) | 486194 / 239497 | 435054 / 228974 | 389310 / 215728 | 327282 / 198193 | 0 | `corpus-r3-2.json` |
+| 18 | `inline_macro_constants`, `resolve_macro_guards` (B, A); mixed `int`/`float` literal folds (A). Vanilla stages rarely define numeric macros; on a pack layered over vanilla includes the three save 3–4% raw | 486194 / 239497 | 435054 / 228974 | 389232 / 215664 | 327204 / 198135 | 0 | `corpus-r4-macros.json` |
 
-Current savings (row 17):
+Current savings (row 18):
 
 | Output | Raw | vs original | vs minified | DEFLATE | vs original | vs minified |
 |---|---|---|---|---|---|---|
 | minified | 486194 | −16.8% | — | 239497 | −11.2% | — |
 | Conservative | 435054 | −25.6% | −10.5% | 228974 | −15.1% | −4.4% |
-| Balanced | 389310 | −33.4% | −19.9% | 215728 | −20.0% | −9.9% |
-| Aggressive | 327282 | −44.0% | −32.7% | 198193 | −26.5% | −17.2% |
+| Balanced | 389232 | −33.4% | −19.9% | 215664 | −20.1% | −10.0% |
+| Aggressive | 327204 | −44.0% | −32.7% | 198135 | −26.6% | −17.3% |
 
 Rows 11–14 against row 10 (`mcglsl report-diff
 reports/baseline/corpus-post-review.json reports/baseline/corpus-typed-v1.json`): Balanced

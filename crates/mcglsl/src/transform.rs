@@ -24,6 +24,13 @@
 //!   function-local variable not passed to them (`x=x+f()` reads `x` before
 //!   `f()`, `x+=f()` after it).
 //! * `strip_prototype_params`: `float f(float x);` → `float f(float);`.
+//! * `inline_macro_constants`: `#define N 16` … `x*N` → `x*16` for a
+//!   file-private object-like macro whose body is one number (see
+//!   [`crate::inline::inline_macro_constants`]).
+//! * `resolve_macro_guards`: once the group knows every visible macro name,
+//!   lower the parenthesis and literal-spelling guards that parsing added
+//!   because the file's imports were unknown (see
+//!   [`crate::group::resolve_macro_guards`]).
 //! * `drop_default_namespace`: `#moj_import <minecraft:x>` → `<x>` where the
 //!   game resolves an omitted namespace to `minecraft` (1.21.2 and later).
 //! * `remove_unused`: remove user functions, prototypes and private global
@@ -81,11 +88,16 @@ pub struct TransformOptions {
     pub constructor_splats: bool,
     /// Use exact integer literals in eligible desktop GLSL scalar float declarations.
     pub float_initializer_int_literals: bool,
+    /// Replace file-private object-like macros whose body is one number by that number.
+    pub inline_macro_constants: bool,
+    /// Drop parentheses and literal-spelling guards that parsing added for
+    /// imports whose macros were unknown, once the group knows every macro name.
+    pub resolve_macro_guards: bool,
 }
 
 impl TransformOptions {
     /// Names accepted by [`TransformOptions::set`].
-    pub const NAMES: [&'static str; 18] = [
+    pub const NAMES: [&'static str; 20] = [
         "merge_declarations",
         "remove_braces",
         "compound_assignment",
@@ -104,6 +116,8 @@ impl TransformOptions {
         "inline_global_constants",
         "constructor_splats",
         "float_initializer_int_literals",
+        "inline_macro_constants",
+        "resolve_macro_guards",
     ];
 
     /// Enable or disable one transformation by name.
@@ -127,6 +141,8 @@ impl TransformOptions {
             "inline_global_constants" => &mut self.inline_global_constants,
             "constructor_splats" => &mut self.constructor_splats,
             "float_initializer_int_literals" => &mut self.float_initializer_int_literals,
+            "inline_macro_constants" => &mut self.inline_macro_constants,
+            "resolve_macro_guards" => &mut self.resolve_macro_guards,
             _ => return Err(format!("unknown transformation `{name}` (known: {})", Self::NAMES.join(", "))),
         };
         *f = on;
@@ -153,6 +169,8 @@ impl TransformOptions {
         inline_global_constants: false,
         constructor_splats: false,
         float_initializer_int_literals: false,
+        inline_macro_constants: false,
+        resolve_macro_guards: false,
     };
 
     /// Select the AST rewrites enabled by an obfuscation preset.
@@ -181,6 +199,10 @@ impl TransformOptions {
                 inline_global_constants: false,
                 constructor_splats: true,
                 float_initializer_int_literals: true,
+                // The compiler sees the same tokens after preprocessing.
+                inline_macro_constants: true,
+                // Only parentheses the tree already implies are dropped.
+                resolve_macro_guards: true,
             },
             // `compound_assignment`: equivalent by the GLSL spec; glslang
             // emits its loads in a different order, so only the optimized
@@ -210,6 +232,8 @@ impl TransformOptions {
                 inline_global_constants: true,
                 constructor_splats: true,
                 float_initializer_int_literals: true,
+                inline_macro_constants: true,
+                resolve_macro_guards: true,
             },
         }
     }
@@ -238,6 +262,8 @@ pub struct PassContext<'a> {
     pub private: &'a std::collections::HashSet<String>,
     /// Names the caller asked to preserve.
     pub preserve: &'a std::collections::HashSet<String>,
+    /// Macro names the game may inject ([`crate::Externals::defines`]).
+    pub external_defines: &'a std::collections::HashSet<String>,
 }
 
 type Pass = fn(&mut Shader, &PassContext) -> usize;
@@ -247,6 +273,12 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
     let mut v: Vec<(&'static str, Pass)> = Vec::new();
     if t.drop_default_namespace {
         v.push(("drop_default_namespace", |s, c| drop_default_namespace(s, c.minecraft)));
+    }
+    if t.inline_macro_constants {
+        v.push(("inline_macro_constants", |s, c| inline_macro_constants_sites(s, &mut Sites::all(), c)));
+    }
+    if t.resolve_macro_guards {
+        v.push(("resolve_macro_guards", |s, c| crate::group::resolve_macro_guards(s, c.macros, &mut Sites::all())));
     }
     if t.remove_unused {
         v.push(("remove_unused", |s, c| remove_unused(s, c.dead)));
@@ -325,6 +357,10 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
 
 type SitePass = fn(&mut Shader, &mut Sites, &PassContext) -> usize;
 
+fn inline_macro_constants_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
+    crate::inline::inline_macro_constants(s, c.private, c.preserve, c.external_defines, sites)
+}
+
 fn constructor_swizzles_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
     let types = crate::types::infer(s, c.env);
     crate::simplify::constructor_swizzles(s, &types, c.macros, sites)
@@ -356,6 +392,8 @@ fn site_pass(name: &str) -> Option<SitePass> {
         "cleanup_declarations" => Some(|s, sites, _| merge_declarations_sites(s, sites)),
         "constructor_splats" => Some(|s, sites, c| crate::simplify::constructor_splats(s, c.macros, sites)),
         "float_initializer_int_literals" => Some(float_initializer_sites),
+        "inline_macro_constants" => Some(inline_macro_constants_sites),
+        "resolve_macro_guards" => Some(|s, sites, c| crate::group::resolve_macro_guards(s, c.macros, sites)),
         _ => None,
     }
 }
@@ -384,6 +422,7 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
     let pinned = pinned_per_file(group);
     let private = private_per_file(group);
     let preserve: std::collections::HashSet<String> = opts.preserve.iter().cloned().collect();
+    let external_defines: std::collections::HashSet<String> = ext.defines.iter().cloned().collect();
     let dead = if opts.transforms.remove_unused { dead_definitions(group, opts, ext, &macros) } else { vec![Default::default(); group.files.len()] };
     // Measure with the first printer layer (literal-spelling guard); later
     // printer layers are applied on top of the chosen AST and only ever
@@ -432,7 +471,7 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         if file.shader.uses_line_macro || protected.contains(&f) {
             continue;
         }
-        let ctx = PassContext { minecraft: mc.as_ref(), version_removable: removable[f], dead: &dead[f], macros: &macros[f], env: &envs[f], pinned: &pinned[f], private: &private[f], preserve: &preserve };
+        let ctx = PassContext { minecraft: mc.as_ref(), version_removable: removable[f], dead: &dead[f], macros: &macros[f], env: &envs[f], pinned: &pinned[f], private: &private[f], preserve: &preserve, external_defines: &external_defines };
         let mut base = measure(&file.shader);
         let mut rejected = Vec::new();
         for (name, pass) in ps.iter().filter(|(n, _)| guard_layer(n) == 1) {
@@ -1429,7 +1468,7 @@ mod tests {
             let empty = Default::default();
             let ctx = PassContext {
                 minecraft: None, version_removable: false, dead: &empty, macros: &macros,
-                env: &env, pinned: &empty, private: &empty, preserve: &empty,
+                env: &env, pinned: &empty, private: &empty, preserve: &empty, external_defines: &empty,
             };
             float_initializer_sites(&mut shader, &mut Sites::all(), &ctx);
             print(&shader, PrintStyle::Minified)

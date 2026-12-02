@@ -936,6 +936,116 @@ pub fn inline_global_constants(shader: &mut Shader, env: &TypeEnv, macros: &Hash
     n
 }
 
+/// `inline_macro_constants`: replace an object-like macro whose body is one
+/// numeric literal by that literal and remove its `#define`
+/// (`#define N 16 ... x*N` → `x*16`).
+///
+/// The preprocessor substitutes the body token for every later occurrence of
+/// the name, so the compiler sees the same token sequence (up to the
+/// literal's spelling, which the printer only shortens to an equal value). A
+/// macro is inlined only when all of the following hold:
+///
+/// * The definition is a top-level `#define NAME <number>` outside any
+///   conditional group. It is the only `#define` of the name in the file,
+///   and the file never `#undef`s it.
+/// * No other file of any translation unit containing this file mentions
+///   the spelling (`private`): an importer or an imported file could test
+///   it, use it after an import, or redefine it. In an open unit this
+///   includes every spelling of the imported files.
+/// * The game does not inject a define of that name (`external_defines`)
+///   and the caller did not ask to preserve it. Names reserved to the
+///   implementation are never touched.
+/// * Every occurrence follows the definition and is a variable reference in
+///   an expression. The name does not appear in any directive (another
+///   macro's body, a condition such as `#ifdef`, `#line`), in an unparsed
+///   branch, as a field, type, function or layout name, or before the
+///   definition. This is checked on the result: the spelling must be gone
+///   from the file. A use as the operand of `.` stays a macro reference,
+///   because `1.0.x` would lex as one preprocessing number.
+pub fn inline_macro_constants(shader: &mut Shader, private: &HashSet<String>, preserve: &HashSet<String>,
+                              external_defines: &HashSet<String>, sel: &mut Sites) -> usize {
+    struct Directives(Vec<String>);
+    impl Visit for Directives {
+        fn visit_directive(&mut self, d: &Directive) {
+            if let DirectiveKind::Define { name, .. } | DirectiveKind::Undef { name } = &d.kind {
+                self.0.push(name.name.clone());
+            }
+            walk::directive(self, d);
+        }
+    }
+    struct Replace<'a> {
+        name: &'a str,
+        value: &'a ExprKind,
+        field_base: bool,
+    }
+    impl VisitMut for Replace<'_> {
+        fn visit_expr(&mut self, e: &mut Expr) {
+            match &e.kind {
+                ExprKind::Ident(i) if i.name == self.name => {
+                    e.kind = self.value.clone();
+                    return;
+                }
+                ExprKind::Field(base, _) if matches!(&base.kind, ExprKind::Ident(i) if i.name == self.name) => {
+                    self.field_base = true;
+                }
+                _ => {}
+            }
+            crate::visit::walk_mut::expr(self, e);
+        }
+    }
+    if shader.uses_line_macro {
+        return 0;
+    }
+    let mut seen = Directives(Vec::new());
+    walk::items(&mut seen, &shader.items);
+    let candidates: Vec<(String, ExprKind)> = shader
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name, params: None, body }, .. }) => {
+                let [tok] = body.as_slice() else { return None };
+                let value = match (tok.kind == PpTokenKind::Number).then(|| crate::literal::classify(&tok.text))? {
+                    Ok(crate::literal::Number::Int(i)) => ExprKind::Int(i),
+                    Ok(crate::literal::Number::Float(f)) => ExprKind::Float(f),
+                    Err(_) => return None,
+                };
+                let n = name.name.as_str();
+                let eligible = private.contains(n)
+                    && !preserve.contains(n)
+                    && !external_defines.contains(n)
+                    && !crate::builtins::is_implementation_name(n)
+                    && seen.0.iter().filter(|s| *s == n).count() == 1;
+                eligible.then(|| (name.name.clone(), value))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut n = 0;
+    for (name, value) in candidates {
+        let Some(at) = shader.items.iter().position(|it| {
+            matches!(it, ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name: d, .. }, .. }) if d.name == name)
+        }) else {
+            continue;
+        };
+        let mut cand = shader.clone();
+        cand.items.remove(at);
+        // Only the items after the definition see the macro; an earlier
+        // occurrence is another symbol and makes the spelling check fail.
+        let mut r = Replace { name: &name, value: &value, field_base: false };
+        for it in &mut cand.items[at..] {
+            r.visit_external_item(it);
+        }
+        if r.field_base || analyze(&cand).all_names.contains(&name) {
+            continue;
+        }
+        if sel.take() {
+            *shader = cand;
+            n += 1;
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,3 +1214,4 @@ mod tests {
         assert_eq!(globals(src, &["g"]), print(&parse(src, &ParseOptions::default()).unwrap(), PrintStyle::Minified));
     }
 }
+

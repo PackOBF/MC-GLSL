@@ -997,6 +997,8 @@ fn float_expr(v: f32, like: &Expr) -> Option<Expr> {
 }
 
 /// Fold exact constant subexpressions (see [`fold_float`], [`fold_int`]).
+/// An `int` literal operand of a `float` literal is folded as its exact
+/// `float` conversion (at most 2^24).
 pub fn fold_constants(shader: &mut Shader, sel: &mut crate::transform::Sites) -> usize {
     struct V<'a> {
         sel: &'a mut crate::transform::Sites,
@@ -1010,7 +1012,11 @@ pub fn fold_constants(shader: &mut Shader, sel: &mut crate::transform::Sites) ->
                 return;
             }
             let ExprKind::Binary(op, a, b) = &e.kind else { return };
-            let new = if let (Some(x), Some(y)) = (float_const(a), float_const(b)) {
+            // An `int` operand of a `float` operation is converted first
+            // (GLSL implicit conversion); integers up to 2^24 convert exactly.
+            let as_float = |x: &Expr| float_const(x).or_else(|| int_const(x).filter(|&v| v <= 1 << 24).map(|v| v as f32));
+            let any_float = float_const(a).is_some() || float_const(b).is_some();
+            let new = if let (Some(x), Some(y), true) = (as_float(a), as_float(b), any_float) {
                 fold_float(*op, x, y).and_then(|r| float_expr(r, e))
             } else if let (Some(x), Some(y)) = (int_const(a), int_const(b)) {
                 fold_int(*op, x, y).map(|r| int_expr(r as u32, e))
@@ -1247,9 +1253,12 @@ mod tests {
         assert_eq!(fold("void f(){float a=15.5/16.;float b=1.-1./256.;float c=.5/16.;int d=2*3+4;float e=-1.5*2.;}"),
                    "void f(){float a=.96875;float b=.99609375;float c=.03125;int d=10;float e=-3.;}");
         // Inexact, non-power-of-two divisors, zero results, inexact literals,
-        // mixed types, signed values, overflow, macros: kept.
-        assert_eq!(fold("void f(){float a=1./3.;float b=1./10.;float c=1.-1.;float d=.1*2.;float e=1.*2;int g=7/2;int h=2147483647+1;float i=16777216.+1.;}"),
-                   "void f(){float a=1./3.;float b=1./10.;float c=1.-1.;float d=.1*2.;float e=1.*2;int g=7/2;int h=2147483647+1;float i=16777216.+1.;}");
+        // signed values, overflow, macros: kept.
+        assert_eq!(fold("void f(){float a=1./3.;float b=1./10.;float c=1.-1.;float d=.1*2.;int g=7/2;int h=2147483647+1;float i=16777216.+1.;}"),
+                   "void f(){float a=1./3.;float b=1./10.;float c=1.-1.;float d=.1*2.;int g=7/2;int h=2147483647+1;float i=16777216.+1.;}");
+        // Mixed types: the `int` converts exactly up to 2^24, as the compiler converts it.
+        assert_eq!(fold("void f(){float e=1.*2;float j=3/2.;float k=16777217*1.;float l=1./3;}"),
+                   "void f(){float e=2.;float j=1.5;float k=16777217*1.;float l=1./3;}");
         assert_eq!(fold("#define M(x) x\nvoid f(){float a=M(1./2.);float b=x*2.*4.;}"), "#define M(x) x\nvoid f(){float a=M(1./2.);float b=x*2.*4.;}");
     }
 

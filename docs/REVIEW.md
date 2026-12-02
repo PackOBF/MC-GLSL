@@ -184,6 +184,8 @@ are identical in all three profiles.
   non-negative `int` operands (never `uint`) and a result in `[0, 2^31)`.
   `/` must be exact, and there are no shifts or `%`. Overflow, wrap, division
   by zero, shifts ≥ 32 and `int`/`uint` mixes are therefore never folded.
+  An `int` operand of a `float` operation is folded only as its exact
+  conversion (≤ 2^24), the value the compiler converts it to.
 - **`constructor_int_literals`.** Only `float`-based built-in
   constructors, so `mat2(1.)`→`mat2(1)` stays diagonal. `dvec`, `ivec`,
   `uvec`, `bvec`, arrays and structs are untouched, and `-0.` is kept.

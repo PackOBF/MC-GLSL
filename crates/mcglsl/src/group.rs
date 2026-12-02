@@ -93,6 +93,51 @@ fn protect_macro_expressions(shader: &mut Shader, names: &std::collections::Hash
     }
 }
 
+/// Recompute the preprocessing guards of every expression from the exact
+/// set of macro names visible to the file (its own and those of every file
+/// of its units): the flags a parse with those names known would produce.
+/// A file with imports is parsed before its imports are known, so the
+/// parser guards every parenthesis and call argument; this lowers the guards
+/// that no visible macro needs. `macro_argument` holds inside the arguments
+/// of a call to a macro name; a parenthesis is kept there and around any
+/// expression mentioning a macro name. Returns the number of expressions
+/// whose guards were lowered (only those `sel` selects).
+pub(crate) fn resolve_macro_guards(shader: &mut Shader, names: &std::collections::HashSet<String>, sel: &mut crate::transform::Sites) -> usize {
+    use crate::{ast::*, visit::{walk_mut, IdentRole, VisitMut}};
+    struct Mark<'a, 'b> {
+        names: &'a std::collections::HashSet<String>,
+        sel: &'b mut crate::transform::Sites,
+        argument: bool,
+        contains_macro: bool,
+        lowered: usize,
+    }
+    impl VisitMut for Mark<'_, '_> {
+        fn visit_ident(&mut self, i: &mut Ident, _: IdentRole) {
+            self.contains_macro |= self.names.contains(&i.name);
+        }
+        fn visit_expr(&mut self, e: &mut Expr) {
+            let outer = self.contains_macro;
+            let argument = self.argument;
+            self.contains_macro = false;
+            self.argument |= matches!(&e.kind, ExprKind::Call { callee: Callee::Name(n), .. } if self.names.contains(&n.name));
+            walk_mut::expr(self, e);
+            self.argument = argument;
+            let grouping = if argument || self.contains_macro { e.source_grouping } else { 0 };
+            // Only lower: a guard the parser did not set stays unset.
+            let lower = (e.macro_argument && !argument) || e.grouping > grouping;
+            if lower && self.sel.take() {
+                e.macro_argument &= argument;
+                e.grouping = e.grouping.min(grouping);
+                self.lowered += 1;
+            }
+            self.contains_macro |= outer;
+        }
+    }
+    let mut m = Mark { names, sel, argument: false, contains_macro: false, lowered: 0 };
+    walk_mut::items(&mut m, &mut shader.items);
+    m.lowered
+}
+
 impl ShaderGroup {
     /// Build a group and compute its translation units.
     pub fn new(mut files: Vec<GroupFile>, minecraft: Option<McVersion>) -> ShaderGroup {

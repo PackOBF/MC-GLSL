@@ -556,9 +556,11 @@ mode or flush-to-zero — yields the same bits. Division is accepted only by
 `a * rcp(b)` with an approximate reciprocal. Exactness is checked with
 error-free transformations in `f64` (two-sum, FMA residual). The new
 literal is the exact decimal of the result. Integer folds: non-negative
-`int` operands, `+ - *` without overflow, `/` only when exact. Transcendental
-functions, `uint`, `double`, mixed types, signed zero and anything inside a
-macro argument are never folded. The unit test
+`int` operands, `+ - *` without overflow, `/` only when exact. An `int`
+literal operand of a `float` literal (`16*2.`) is folded as its `float`
+conversion when it is at most 2^24, which converts exactly, as the compiler
+converts it. Transcendental functions, `uint`, `double`, signed zero and
+anything inside a macro argument are never folded. The unit test
 `simplify::tests::folding_matches_f32_arithmetic` compares every accepted
 fold over ~1,500 operand pairs bit for bit with Rust's IEEE `f32`
 arithmetic, and checks that the emitted decimal reads back as that `f32`.
@@ -594,6 +596,8 @@ all with zero per-file regressions):
 
 | Transformation | Profiles | Effect | Notes |
 |---|---|---|---|
+| `inline_macro_constants` `#define N 16`…`N*4`→`16*4` | B, A | −78 / −64 (B), −78 / −58 (A) together with `resolve_macro_guards` and mixed folds | `inline.rs`: a top-level object-like macro whose body is one number, the only `#define`/`#undef` of the name in the file, private to the file across its units (an open unit's foreign spellings included), not injected by the game, not `--preserve`d. Every later occurrence must be an expression (layout values included); a directive, raw branch, field, type or earlier use keeps the macro (checked on the result: the spelling must be gone). Not under `.` (`1.0.x` would lex as one number). The preprocessor emits the same tokens. |
+| `resolve_macro_guards` | B, A | (see above) | `group.rs`: a file with imports is parsed before its imports are known, so every parenthesis and call argument is guarded. With the group's exact macro set, the guards are recomputed as a parse that knew them would set them (inside arguments of a macro call; parentheses there and around a macro name). Guards are only lowered, so `fold_constants` and the printer can work on the rest. |
 | `drop_default_namespace` `<minecraft:x>`→`<x>` | B, A | −11256 / −3840 | 1.21.2+ only (`angle_namespace_syntax`, default namespace `minecraft`); 1.21.1 rejects namespaced angle imports differently, untouched |
 | `merge_declarations` (incl. block/struct members) | B, A | −15010 / −1063 | same keyword qualifiers and type, no `layout`, no struct definition, adjacent |
 | `remove_braces` / flatten bare blocks | B, A | −698 / −615 | single non-declaration, non-directive statement; dangling `else` handled by the printer |
@@ -608,7 +612,7 @@ all with zero per-file regressions):
 | `float_initializer_int_literals` `float b=2.;`→`float b=2;` | B, A | B: −7 / −1; A: 0 / 0 | An explicit desktop GLSL ≥120 stage version and a scalar `float` declaration establish the conversion. Only exact integers in the range ±2²⁴, excluding negative zero. Skips includes, precision-sensitive environments, qualifiers other than `const`, and macro-defined declaration names or types. |
 | `swizzle_sets` `.rgb`→`.xyz` (or `.xyz`→`.rgb`) | B, A | −2 / −95 (B: 0 / −100) | only on bases typed as vectors, never producing a macro name; byte-identical SPIR-V |
 | `constructor_swizzles` | A | −93 / −58 | `vec4(a.x,a.y,..)`→`vec4(a.xy,..)` for pure bases, identity swizzles, `T(e)`→`e` when `e` has type `T`, last-argument truncation without conversion |
-| `fold_constants` | A | −73 / −27 | bit-exact `f32` folds (`fold_float`: exact result, normal, power-of-two divisors) and overflow-free non-negative `int` folds; tested against Rust `f32` arithmetic bit for bit |
+| `fold_constants` | A | −73 / −27 | bit-exact `f32` folds (`fold_float`: exact result, normal, power-of-two divisors), `int` literal operands of `float` folds when ≤ 2^24, and overflow-free non-negative `int` folds; tested against Rust `f32` arithmetic bit for bit |
 | `declaration_compound` `vec4 a=A;a*=B;`→`vec4 a=A*B;` | A | −28 / −7 | adjacent, destination is the resolved local, `B` does not mention it, `A` and the result both have exactly the declared type (no conversion at the declaration), not where precision qualifiers matter |
 | `return_ternary` `if(c)return a;return b;`→`return c?a:b;` | opt-in | −398 / −121 | exact types; equivalent, but glslang emits a different CFG (early returns go through spirv-opt's merge-return wrapper), so no SPIR-V level can confirm it mechanically: enabled by no profile |
 | `drop_else` `if(c)return a;else S`→`if(c)return a;S` | opt-in | −85 / −50 | `return`/`break`/`continue` only (not `discard`); same CFG caveat as `return_ternary` |
