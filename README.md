@@ -1,7 +1,7 @@
 # MC-GLSL
 
 > [!WARNING]
-> This Project has been developed by AI Agents, I ([Misieur](https://github.com/misieur)) started coing in Rust in January 2026 (as far as I know), I do know how to code in Rust. However almost all of the code in this project hasn't been manually reviewed by a human. This project is for PackOBF, I am confident that this isn't a big issue as nowadays AI Agents are able to write high quality code that have very few bugs. In scenarios that allows AI Agents to easily verify, test each changes and with the help of the Rust programming language, the code can actually be safe. Beginning after this sentence, all of the code in this repository was written by AI.
+> This Project has been developed by AI Agents, I ([Misieur](https://github.com/misieur)) started coding in Rust in January 2026 (as far as I know), I do know how to code in Rust. However almost all of the code in this project hasn't been manually reviewed by a human. This project is for PackOBF, I am confident that this isn't a big issue as nowadays AI Agents are able to write high quality code that have very few bugs. In scenarios that allows AI Agents to easily verify, test each changes and with the help of the Rust programming language, the code can actually be safe to use. Beginning after this sentence, all of the code in this repository was written by AI.
 
 ---
 
