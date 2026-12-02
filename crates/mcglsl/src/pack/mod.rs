@@ -341,7 +341,6 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
             o.rename_varyings = false;
             o.rename_fragment_outputs = false;
             o.rename_fields = false;
-            o.rename_macros = false;
             result.stats = crate::obfuscate_group(&mut group, &ext, &o);
             PrintStyle::Minified
         }

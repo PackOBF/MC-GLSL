@@ -86,3 +86,23 @@ void main() {
     // Spellings the include never uses are still private.
     assert!(renamed(&map, "helperFunction") && renamed(&map, "otherValue"), "{map:?}");
 }
+
+#[test]
+fn stage_private_macros_are_renamed() {
+    let (out, map) = run("#version 150
+#define tintScale 2.0
+#moj_import <minecraft:lib.glsl>
+#define LONG_STATEMENT_MACRO() { fragColor = vec4(1.0); }
+#define LONG_EXPRESSION_MACRO(v) ((v) * 2.0)
+out vec4 fragColor;
+void main() {
+    LONG_STATEMENT_MACRO();
+    fragColor *= LONG_EXPRESSION_MACRO(fragColor.x);
+}
+");
+    for name in ["LONG_STATEMENT_MACRO", "LONG_EXPRESSION_MACRO"] {
+        assert!(renamed(&map, name) && !out.contains(name), "{name} kept:\n{out}");
+    }
+    // The include reads `tintScale`: that macro is part of its interface.
+    assert!(!renamed(&map, "tintScale") && out.contains("#define tintScale"), "{out}");
+}

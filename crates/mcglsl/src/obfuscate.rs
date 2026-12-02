@@ -862,9 +862,16 @@ fn plan_renames(
     forbidden.extend(ext.defines.iter().cloned());
     forbidden.extend(ext.reserved.iter().cloned());
     forbidden.extend(opts.preserve.iter().cloned());
-    // Every spelling in the group (fields, swizzles, layout ids, ...): a
-    // macro must not take any of them.
-    let all_names: HashSet<&String> = syms.iter().flat_map(|s| s.all_names.iter()).collect();
+    // Every spelling in each unit (fields, swizzles, layout ids, ...): a
+    // macro must not take any of them. Only the macro's own units (and
+    // files) matter, so unrelated files in the group (such as fallback
+    // vanilla sources) do not change its name.
+    let unit_all_names: Vec<HashSet<&String>> =
+        group.units.iter().map(|u| u.files.iter().flat_map(|&f| syms[f].all_names.iter()).collect()).collect();
+    let macro_clash = |id: &Identity, cand: &String| {
+        id.units.iter().any(|&u| unit_all_names[u].contains(cand))
+            || id.files.iter().any(|&f| syms[f].all_names.contains(cand))
+    };
 
     let mut order: Vec<usize> = (0..identities.len()).filter(|&i| identities[i].preserve.is_none()).collect();
     let is_varying = |x: &Identity| x.is_global() && (x.info.varying_in || x.info.varying_out);
@@ -1005,7 +1012,7 @@ fn plan_renames(
                 }
                 continue;
             }
-            if !usable(&cand) || forbidden.contains(&cand) || (is_macro && all_names.contains(&cand)) {
+            if !usable(&cand) || forbidden.contains(&cand) || (is_macro && macro_clash(id, &cand)) {
                 continue;
             }
             if !blocked(&cand) {
