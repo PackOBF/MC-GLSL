@@ -241,6 +241,9 @@ pub enum PreserveReason {
     RawBranch,
     /// In a translation unit with unresolved or macro-form imports, or token pasting.
     IncompleteUnit,
+    /// Shared with (or possibly referenced by) imported files that shaders
+    /// outside the group also use ([`crate::group::Unit::open`]).
+    SharedImport,
     /// Disabled by the options (profile).
     Disabled,
     /// No shorter name was available.
@@ -260,6 +263,7 @@ impl PreserveReason {
             Undeclared => "undeclared",
             RawBranch => "raw-branch",
             IncompleteUnit => "incomplete-unit",
+            SharedImport => "shared-import",
             Disabled => "disabled",
             NoShorterName => "no-shorter-name",
         }
@@ -548,6 +552,20 @@ pub fn obfuscate_group(group: &mut ShaderGroup, ext: &Externals, opts: &Obfuscat
     stats
 }
 
+/// Whether `id` may change in `unit`: always in a closed unit; in an open
+/// unit only if it occurs in the root alone and the unit's other files never
+/// use its spelling. A function-local symbol is visible to other files only
+/// through macros they define, so its spelling matters only when the root
+/// uses such a macro (`imported_macro`). Names containing `__` are reserved
+/// and are not recorded in metadata summaries, so they are kept.
+fn private_to_open_root(unit: &crate::group::Unit, imported_macro: bool, id: &Identity) -> bool {
+    unit.open.as_ref().is_none_or(|foreign| {
+        id.files.iter().all(|&f| f == unit.root)
+            && !id.name.contains("__")
+            && (!foreign.contains(&id.name) || (!id.is_global() && !imported_macro))
+    })
+}
+
 /// Compute the rename maps (NodeId → new name) for every file.
 fn plan_renames(
     group: &ShaderGroup,
@@ -612,8 +630,14 @@ fn plan_renames(
     }
     // (c) names pinned anywhere in a unit: every symbol of that spelling in
     // the unit keeps one name (a macro may expand anywhere after it).
+    // In an open unit, pins of the imported files are covered by
+    // `private_to_open_root` (and metadata stubs do not carry them).
     for unit in &group.units {
-        let pinned: BTreeSet<&String> = unit.files.iter().flat_map(|&f| syms[f].pinned.iter()).collect();
+        let pinned: BTreeSet<&String> = if unit.open.is_some() {
+            syms[unit.root].pinned.iter().collect()
+        } else {
+            unit.files.iter().flat_map(|&f| syms[f].pinned.iter()).collect()
+        };
         for &f in &unit.files {
             for (l, loc) in syms[f].locals.iter().enumerate() {
                 if pinned.contains(&loc.name) {
@@ -756,6 +780,8 @@ fn plan_renames(
         .collect();
 
     // --- preservation -------------------------------------------------------
+    let imported_macro: Vec<bool> =
+        (0..group.units.len()).map(|u| group.units[u].open.is_some() && group.root_uses_imported_macro(u)).collect();
     let user_preserve: HashSet<&str> = opts.preserve.iter().map(String::as_str).collect();
     for id in &mut identities {
         let n = id.name.as_str();
@@ -765,6 +791,8 @@ fn plan_renames(
             Some(PreserveReason::External)
         } else if id.units.iter().any(|&u| tainted_unit[u]) {
             Some(PreserveReason::IncompleteUnit)
+        } else if !id.units.iter().all(|&u| private_to_open_root(&group.units[u], imported_macro[u], id)) {
+            Some(PreserveReason::SharedImport)
         } else if !id.is_global() {
             // A pure local is private whatever its spelling.
             if opts.rename_locals {

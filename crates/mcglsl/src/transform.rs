@@ -375,7 +375,12 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
     let removable = removable_versions(group);
     let mut macros = group.macro_names_per_file();
     for names in &mut macros { names.extend(ext.defines.iter().cloned()); }
-    let envs = crate::types::TypeEnv::for_group(group, &macros);
+    let mut envs = crate::types::TypeEnv::for_group(group, &macros);
+    // An open root sees its imports only through their names: metadata stubs
+    // carry no declarations, and the vanilla-source path must match them.
+    for u in group.units.iter().filter(|u| u.open.is_some()) {
+        envs[u.root] = crate::types::TypeEnv::build(&[&group.files[u.root].shader], &macros[u.root]);
+    }
     let pinned = pinned_per_file(group);
     let private = private_per_file(group);
     let preserve: std::collections::HashSet<String> = opts.preserve.iter().cloned().collect();
@@ -399,9 +404,30 @@ pub(crate) fn run_group_with_externals(group: &mut ShaderGroup, opts: &Obfuscate
         let s = crate::symbols::analyze(&f.shader);
         s.token_paste || s.import_tokens
     }).collect();
-    let protected: std::collections::HashSet<_> = group.units.iter()
+    let mut protected: std::collections::HashSet<_> = group.units.iter()
         .filter(|u| !u.complete() || u.files.iter().any(|&f| opaque[f]))
         .flat_map(|u| u.files.iter().copied()).collect();
+    // Open units: imported files keep their bytes, and the root may only
+    // remove or inline its own definitions under spellings those files never use.
+    // Locals stay pinned when the root uses an imported macro, whose body may
+    // name them.
+    let mut dead = dead;
+    let mut private = private;
+    let mut pinned = pinned;
+    for (i, u) in group.units.iter().enumerate() {
+        let Some(foreign) = &u.open else { continue };
+        protected.extend(u.files.iter().copied().filter(|&f| f != u.root));
+        let shared = |n: &String| foreign.contains(n) || n.contains("__");
+        dead[u.root].retain(|n| !shared(n));
+        let syms = crate::symbols::analyze(&group.files[u.root].shader);
+        let own = syms.all_names;
+        private[u.root] = own.iter().filter(|n| !shared(n)).cloned().collect();
+        pinned[u.root] = syms.pinned.into_iter().collect();
+        if group.root_uses_imported_macro(i) {
+            pinned[u.root].extend(foreign.iter().cloned());
+            pinned[u.root].extend(own.into_iter().filter(|n| n.contains("__")));
+        }
+    }
     for (f, file) in group.files.iter_mut().enumerate() {
         if file.shader.uses_line_macro || protected.contains(&f) {
             continue;

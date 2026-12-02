@@ -211,8 +211,11 @@ fn load(shaders: &[PackShader], mc: Option<&McVersion>, names: &mut BTreeSet<Str
 /// Includes and files imported by other shaders keep their bytes; stages are
 /// kept when their import closure is unresolved, contains preprocessing that
 /// cannot be modeled, uses an import dialect the version does not process,
-/// or may be redirected by overlays. Units that import anything are excluded
-/// from renaming and AST changes; the rest is the closed-set obfuscator.
+/// or may be redirected by overlays. In a printed stage that imports files,
+/// only symbols private to the stage may be renamed or rewritten: they occur
+/// in the stage alone, under a spelling its imported files never use (see
+/// [`crate::group::Unit::open`]). Units without imports use the closed-set
+/// obfuscator.
 pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Externals, opts: &PackOptions) -> PackResult {
     let mc = opts.minecraft.as_ref();
     let mut ext = externals.clone();
@@ -226,10 +229,15 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
     // opaque preprocessing instead.
     let mut stub_opaque: BTreeMap<String, String> = BTreeMap::new();
     let mut stub_ids: BTreeSet<String> = BTreeSet::new();
+    let mut stub_identifiers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     match vanilla {
         Vanilla::Sources(sources) => {
             let (fallback, _) = load(sources, mc, &mut ext.names);
             files.extend(fallback.into_iter().filter(|f| !overridden.contains(f.id.as_str())));
+            // The names metadata would reserve (see `Export::fallback`).
+            for f in &files[pack_count..] {
+                ext.reserved.extend(metadata::identifiers(&f.shader));
+            }
         }
         Vanilla::Metadata(export, origin) => match export.fallback(|rel| !overridden.contains(format!("minecraft:{rel}").as_str())) {
             Ok(fb) => {
@@ -244,6 +252,7 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
                     ));
                 }
                 stub_opaque = fb.opaque;
+                stub_identifiers = fb.identifiers;
                 stub_ids.extend(fb.files.iter().map(|(id, _)| id.clone()));
                 files.extend(fb.files.into_iter().map(|(id, shader)| GroupFile { id, shader }));
             }
@@ -306,11 +315,21 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
                 why.push("uses an import directive this version does not process".into());
             }
         }
-        // Imported files have potential callers in vanilla and other packs,
-        // even if all callers in the supplied inventory are overridden here.
-        // Protect the entire translation unit from coordinated AST changes.
-        if f >= pack_count || kept.get(f).is_some_and(|w| !w.is_empty()) || !imports.is_empty() {
+        if f >= pack_count || kept.get(f).is_some_and(|w| !w.is_empty()) {
             unit.problems.push("pack does not assert a closed shader set".into());
+        } else if !imports.is_empty() {
+            // Imported files have potential callers in vanilla and other
+            // packs, even if all callers in the supplied inventory are
+            // overridden here. They keep every name and definition; only the
+            // stage's private symbols may change.
+            let mut foreign = BTreeSet::new();
+            for &g in unit.files.iter().filter(|&&g| g != f) {
+                foreign.extend(metadata::identifiers(&group.files[g].shader));
+                if let Some(ids) = stub_identifiers.get(&group.files[g].id) {
+                    foreign.extend(ids.iter().cloned());
+                }
+            }
+            unit.open = Some(foreign);
         }
     }
 

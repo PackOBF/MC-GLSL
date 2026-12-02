@@ -32,6 +32,13 @@ pub struct Unit {
     /// Problems that make the unit's content unknown (unresolved or
     /// macro-form imports). Obfuscation preserves every name of such a unit.
     pub problems: Vec<String>,
+    /// Set when the unit's imported files are shared with shaders outside
+    /// the group (a pack layered over vanilla resources), so they must keep
+    /// every name. Holds every identifier spelling of the unit's other files,
+    /// including spellings known only from metadata. Only symbols that occur
+    /// in the root alone, under a spelling outside this set, may be renamed
+    /// or rewritten.
+    pub open: Option<BTreeSet<String>>,
 }
 
 impl Unit {
@@ -139,7 +146,7 @@ impl ShaderGroup {
         let opaque_imports = has_import_tokens.iter().any(|p| *p);
         let mut imported = BTreeSet::new();
         let closure = |root: usize, imported: &mut BTreeSet<usize>| -> Unit {
-            let mut unit = Unit { root, files: vec![root], problems: Vec::new() };
+            let mut unit = Unit { root, files: vec![root], problems: Vec::new(), open: None };
             if opaque_imports {
                 unit.problems.push("pack contains an import with an unknown target".into());
             }
@@ -230,6 +237,19 @@ impl ShaderGroup {
             }
             _ => false,
         }
+    }
+
+    /// Whether the root of unit `u` mentions a macro defined in another file
+    /// of the unit. In an open unit ([`Unit::open`]) such a macro's body may
+    /// be unknown (metadata stubs carry only macro names) and may name any
+    /// symbol visible where it expands, including the root's locals.
+    pub fn root_uses_imported_macro(&self, u: usize) -> bool {
+        let unit = &self.units[u];
+        let names = crate::symbols::analyze(&self.files[unit.root].shader).all_names;
+        unit.files
+            .iter()
+            .filter(|&&f| f != unit.root)
+            .any(|&f| crate::transform::macro_names(&self.files[f].shader).iter().any(|m| names.contains(m)))
     }
 
     /// Stage of a unit's root, if it is a stage.

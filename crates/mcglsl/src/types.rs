@@ -419,7 +419,7 @@ fn collect(sh: &Shader) -> Decls {
 
 impl TypeEnv {
     /// Environment of a file from the declarations of `files`.
-    fn build(files: &[&Shader], macros: &HashSet<String>) -> TypeEnv {
+    pub(crate) fn build(files: &[&Shader], macros: &HashSet<String>) -> TypeEnv {
         let mut env = TypeEnv { macros: macros.clone(), ..Default::default() };
         let mut other: HashSet<String> = HashSet::new();
         for sh in files {

@@ -192,10 +192,11 @@ fn partial_packs_link_against_unchanged_vanilla() {
                         "known import stage should still minify"
                     );
                     assert!(out.contains("vertexDistance") && out.contains("fog_distance"));
+                    // 1.21.2+ resolves an omitted namespace to `minecraft`.
                     assert!(out.contains(if case == "namespaced-include" {
-                        "mypack:x.glsl"
+                        "<mypack:x.glsl>"
                     } else {
-                        "minecraft:fog.glsl"
+                        "<fog.glsl>"
                     }));
                 } else if id == CLOUDS {
                     assert!(out.contains("vertexDistance") && out.contains("linear_fog"));

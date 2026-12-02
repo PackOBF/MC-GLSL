@@ -181,6 +181,20 @@ fn generatable(name: &str) -> bool {
     !crate::builtins::is_implementation_name(name) && !name.contains("__") && name != "main"
 }
 
+/// Spellings of a file's symbols that a generated name could take
+/// ([`FileSummary::identifiers`]): declared and referenced names, macro
+/// names and every name a macro body or raw branch mentions.
+pub fn identifiers(shader: &Shader) -> BTreeSet<String> {
+    let syms = crate::symbols::analyze(shader);
+    syms.locals
+        .iter()
+        .map(|l| l.name.as_str())
+        .chain(syms.globals.keys().map(String::as_str))
+        .filter(|n| generatable(n))
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn summarize(shader: &Shader, text: &str) -> FileSummary {
     let version = shader.items.iter().find_map(|it| match it {
         ExternalItem::Directive(d) => match &d.kind {
@@ -199,21 +213,12 @@ pub fn summarize(shader: &Shader, text: &str) -> FileSummary {
             _ => None,
         })
         .collect();
-    let syms = crate::symbols::analyze(shader);
-    let identifiers = syms
-        .locals
-        .iter()
-        .map(|l| l.name.as_str())
-        .chain(syms.globals.keys().map(String::as_str))
-        .filter(|n| generatable(n))
-        .map(str::to_owned)
-        .collect();
     FileSummary {
         version,
         imports,
         import_tokens: import_token_kinds(shader),
         macros: crate::transform::macro_names(shader).into_iter().collect(),
-        identifiers,
+        identifiers: identifiers(shader),
         observes_source_location: text.contains("__LINE__") || text.contains("__FILE__"),
         opaque: opaque_reasons(shader),
         used_by: BTreeSet::new(),
@@ -454,6 +459,9 @@ pub struct Fallback {
     pub opaque: BTreeMap<String, String>,
     /// Spellings of the summarized files' symbols ([`Externals::reserved`]).
     pub reserved: BTreeSet<String>,
+    /// Per stub id: the spellings of that file's symbols, which the stub
+    /// itself does not declare.
+    pub identifiers: BTreeMap<String, BTreeSet<String>>,
     /// Vanilla files without a usable summary, with the reason.
     pub missing: Vec<(String, String)>,
 }
@@ -469,7 +477,7 @@ impl Export {
     pub fn fallback(&self, keep: impl Fn(&str) -> bool) -> Result<Fallback, String> {
         let mut paths: Vec<&String> = self.files.keys().collect();
         paths.sort_by(|a, b| walk_key(a).cmp(&walk_key(b)));
-        let mut out = Fallback { files: Vec::new(), opaque: BTreeMap::new(), reserved: BTreeSet::new(), missing: Vec::new() };
+        let mut out = Fallback { files: Vec::new(), opaque: BTreeMap::new(), reserved: BTreeSet::new(), identifiers: BTreeMap::new(), missing: Vec::new() };
         for path in paths {
             if !keep(path) {
                 continue;
@@ -489,6 +497,7 @@ impl Export {
                         out.opaque.insert(id.clone(), s.opaque.iter().cloned().collect::<Vec<_>>().join(", "));
                     }
                     out.reserved.extend(s.identifiers.iter().cloned());
+                    out.identifiers.insert(id.clone(), s.identifiers.clone());
                     out.files.push((id, stub));
                 }
             }

@@ -548,13 +548,63 @@ fn imported_stages_and_nested_quoted_imports() {
             if case == "importer" {
                 assert!(meta.kept().is_empty(), "{:?}", meta.kept());
                 assert_ne!(out, text);
-                assert!(out.contains("SCALE(localValue)") || out.contains("SCALE(\n"), "{out}");
+                // The imported macro keeps its name; the local may be renamed
+                // because lib.glsl never uses its spelling.
+                assert!(out.contains("SCALE("), "{out}");
             } else {
                 assert_eq!(out, text);
                 assert!(meta.kept()[0].contains("imported by other shaders"), "{:?}", meta.kept());
             }
             fs::remove_dir_all(work.join(case).join("meta")).unwrap();
             fs::remove_dir_all(work.join(case).join("src")).unwrap();
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+/// A stage layered over an include whose macro bodies the metadata stubs do
+/// not carry: both paths rename the stage's private symbols identically and
+/// keep the spellings an imported macro may capture.
+#[test]
+fn open_stage_renames_match_sources() {
+    let work = scratch("open");
+    let (dir, export) = synthetic_export(
+        &work,
+        "1.21.4",
+        &[(
+            "shaders/include/lib.glsl",
+            "#define TINT(c) ((c) * color)\n#define CALL_HOOK userHook()\nvec4 shade(vec4 color) { return color * 0.5; }\n",
+        )],
+    );
+    let stages = [
+        // No imported macro: every private local is renamed, `color` included.
+        "#version 150\n#moj_import <lib.glsl>\nout vec4 fragColor;\nvec4 helperFunction(vec4 inputValue) { return shade(inputValue) + inputValue; }\nvoid main() {\n    vec4 color = helperFunction(vec4(1.0));\n    fragColor = color;\n}\n",
+        // Imported macros: `color` and `userHook` keep their names.
+        "#version 150\n#moj_import <lib.glsl>\nout vec4 fragColor;\nfloat userHook() { return 2.0; }\nvoid main() {\n    vec4 color = vec4(CALL_HOOK);\n    vec4 otherValue = TINT(color);\n    fragColor = otherValue + color;\n}\n",
+    ];
+    for (i, stage) in stages.iter().enumerate() {
+        let input = work.join(format!("case{i}")).join("in");
+        put(input.join("pack.mcmeta"), &mcmeta(46, 0));
+        put(input.join("assets/minecraft/shaders/core/custom.fsh"), stage);
+        for mode in MODES {
+            let mut flags = mode.to_vec();
+            flags.extend(["--mc-version", "1.21.4"]);
+            let mut m = flags.clone();
+            m.extend(["--metadata", export.to_str().unwrap()]);
+            let mut s = flags.clone();
+            s.extend(["--vanilla-dir", dir.to_str().unwrap()]);
+            let meta = process(&work, &input, &work.join(format!("case{i}")).join("meta"), &m);
+            let src = process(&work, &input, &work.join(format!("case{i}")).join("src"), &s);
+            assert_eq!(meta.files, src.files, "case {i} {mode:?}");
+            assert!(meta.kept().is_empty(), "{:?}", meta.kept());
+            let out = meta.text("assets/minecraft/shaders/core/custom.fsh");
+            if mode.contains(&"--obfuscate") {
+                assert!(!out.contains("helperFunction") && !out.contains("otherValue"), "{out}");
+                assert_eq!(out.contains("color"), i == 1, "{out}");
+                assert_eq!(out.contains("userHook"), i == 1, "{out}");
+            }
+            fs::remove_dir_all(work.join(format!("case{i}")).join("meta")).unwrap();
+            fs::remove_dir_all(work.join(format!("case{i}")).join("src")).unwrap();
         }
     }
     fs::remove_dir_all(work).unwrap();
