@@ -139,3 +139,79 @@ fn mixed_int_float_literals_fold_exactly() {
     // Two `int`s stay `int` arithmetic.
     assert_eq!(fold("16*2"), "32");
 }
+
+const EXPAND: &[&str] = &["expand_macros"];
+
+fn expand(src: &str) -> String {
+    run(&[(STAGE, src)], EXPAND).remove(0)
+}
+
+#[test]
+fn macros_expand_where_their_body_is_one_operand() {
+    let head = "#version 150\nuniform float y;out vec4 c;\n";
+    let cases = [
+        // Fully parenthesized body; the argument replaces the parameter as written.
+        ("#define H(q) ((.6+.6*cos(6.*(q)))+1.)\nvoid main(){c=vec4(H(y+1.));}", "c=vec4(.6+.6*cos(6.*(y+1.))+1.);"),
+        // A call body binds to `*` and `.` as a whole.
+        ("#define V(a) vec2(a,a)\nvoid main(){c=vec4(2.*V(y).x);}", "c=vec4(2.*vec2(y,y).x);"),
+        // An object-like macro.
+        ("#define W vec4(y)\nvoid main(){c=W;}", "c=vec4(y);"),
+        // A body reads names where it is used, as in the source.
+        ("#define Z (y*2.)\nvoid main(){float y=1.;c=vec4(Z);}", "c=vec4(y*2.);"),
+        // A macro used in another one's body goes once that one is expanded,
+        // as does one that only a removed definition used.
+        ("#define M(a) (a)\n#define N M(y)\nvoid main(){c=vec4(N);}", "c=vec4(y);"),
+        ("#define K 2.\n#define U (K*y)\nvoid main(){c=vec4(y);}", "c=vec4(y);"),
+    ];
+    for (body, want) in cases {
+        let out = expand(&format!("{head}{body}"));
+        assert!(!out.contains("#define") && out.contains(want), "{body}\n=>\n{out}");
+    }
+}
+
+#[test]
+fn macros_whose_expansion_is_not_one_operand_stay() {
+    for src in [
+        // `2.*M(y)` expands to `2.*y+1.`, not `2.*(y+1.)`.
+        "#define M(a) a+1.\nvoid main(){c=vec4(2.*M(y));}",
+        "#define M(a) -a\nvoid main(){c=vec4(M(y).x);}",
+        "#define M(a) a?1.:2.\nvoid main(){c=vec4(M(y>0.));}",
+        // A statement body.
+        "#define M() {c=vec4(y);}\nvoid main(){M();}",
+        // Stringizing and pasting.
+        "#define M(a) a##1\nvoid main(){float y1=y;c=vec4(M(y));}",
+        // Wrong argument count, or a use without arguments.
+        "#define M(a,b) (a+b)\nvoid main(){c=vec4(M(y));}",
+        "#define M(a) (a)\nfloat M=1.;void main(){c=vec4(M);}",
+        // Tested by a condition.
+        "#define M(a) (a)\n#ifdef M\nvoid main(){c=vec4(M(y));}\n#endif",
+        // A number as the operand of `.`.
+        "#define M 1.0\nvoid main(){c=vec4(M.x);}",
+        // The argument mentions the macro.
+        "#define M(a) (a+1.)\nvoid main(){c=vec4(M(M(y)));}",
+    ] {
+        let src = format!("#version 150\nuniform float y;out vec4 c;\n{src}");
+        let out = expand(&src);
+        // (The profile may rename the macro itself.)
+        assert!(out.contains("#define"), "expanded:\n{src}\n=>\n{out}");
+    }
+}
+
+#[test]
+fn macros_in_macro_arguments_keep_their_guards() {
+    // `F` is kept (a condition tests it) and may read its argument's spelling
+    // and parentheses: the expansion inside keeps both.
+    let src = "#version 150\nuniform float y;out vec4 c;\n#define F(x) vec4(x)\n#define H(q) ((q)*0.50)\n\
+               #ifdef F\nvoid main(){c=F(H(y));}\n#endif";
+    let out = expand(src);
+    assert!(out.matches("#define").count() == 1 && out.contains("(((y)*0.50))"), "{out}");
+}
+
+#[test]
+fn unused_macros_in_conditional_groups_are_removed() {
+    let src = "#version 150\nuniform float y;out vec4 c;\n#ifdef A\n#define UNUSED normalize(vec3(1))\n#define USED 2.\n#endif\n\
+               void main(){c=vec4(y);\n#ifdef A\nc*=USED;\n#endif\n}";
+    let out = expand(src);
+    // `USED` is defined in a group, so it stays even though it is used once.
+    assert!(!out.contains("normalize") && out.matches("#define").count() == 1, "{out}");
+}

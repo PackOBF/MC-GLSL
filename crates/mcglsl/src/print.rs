@@ -136,6 +136,23 @@ pub fn print_with(shader: &Shader, opts: &PrintOptions) -> String {
     p.out
 }
 
+/// Minified text of one expression as an operand of `,` (shortest literal
+/// spellings, except those guarded as macro arguments).
+pub(crate) fn print_expr(e: &Expr) -> String {
+    let mut p = Printer {
+        out: String::new(),
+        shortest: true,
+        import_space: false,
+        style: PrintStyle::Minified,
+        indent: 0,
+        last: None,
+        line: 1,
+        lines: None,
+    };
+    p.expr(e, prec::ASSIGN);
+    p.out
+}
+
 struct Printer<'a> {
     out: String,
     shortest: bool,

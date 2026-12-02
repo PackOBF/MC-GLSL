@@ -1046,6 +1046,275 @@ pub fn inline_macro_constants(shader: &mut Shader, private: &HashSet<String>, pr
     n
 }
 
+/// `expand_macros`: replace each use of a file-private macro by its
+/// expansion and remove the `#define`
+/// (`#define h(v) (.6+.6*cos(v)) ... c(h(x))` → `c(.6+.6*cos(x))`).
+///
+/// The expansion is the preprocessor's: every parameter in the body is
+/// replaced by the argument as written, and the resulting text is parsed in
+/// the context of the use. A use is rewritten only when that text is one
+/// operand on its own: fully parenthesized, a call or constructor, a field,
+/// an index or a name. Any operator around the use then binds to it as a
+/// whole, just as in the expanded source, so the compiler sees the same
+/// expression tree. Arguments stay unexpanded in the result; the
+/// preprocessor expands them in place as it would have before substitution.
+///
+/// The conditions of [`inline_macro_constants`] apply (a top-level,
+/// file-private, only definition that no other file can see, every
+/// occurrence after it, and the spelling gone from the result). In
+/// addition the body has no `#` or `##`, every use passes as many
+/// arguments as the macro has parameters, and the arguments do not mention
+/// the macro. A number is not an operand of `.` (`1.0.x` would lex as one
+/// preprocessing number). Definitions left unused by a removed one are
+/// removed in turn. The size guard decides whether the expansions are
+/// smaller than the definition.
+pub fn expand_macros(shader: &mut Shader, private: &HashSet<String>, preserve: &HashSet<String>,
+                     external_defines: &HashSet<String>, macros: &HashSet<String>, sel: &mut Sites) -> usize {
+    struct Directives(Vec<String>);
+    impl Visit for Directives {
+        fn visit_directive(&mut self, d: &Directive) {
+            if let DirectiveKind::Define { name, .. } | DirectiveKind::Undef { name } = &d.kind {
+                self.0.push(name.name.clone());
+            }
+            walk::directive(self, d);
+        }
+    }
+    if shader.uses_line_macro {
+        return 0;
+    }
+    let opts = crate::ParseOptions {
+        default_glsl_version: shader.glsl_version,
+        external_macros: Some(std::sync::Arc::new(macros.clone())),
+        ..Default::default()
+    };
+    let mut n = 0;
+    // Removing a definition can leave others that only its body used.
+    loop {
+        let mut progress = false;
+        let mut seen = Directives(Vec::new());
+        walk::items(&mut seen, &shader.items);
+        let eligible = |n: &str| {
+            private.contains(n)
+                && !preserve.contains(n)
+                && !external_defines.contains(n)
+                && !crate::builtins::is_implementation_name(n)
+                && seen.0.iter().filter(|s| *s == n).count() == 1
+        };
+        let candidates: Vec<String> = shader
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name, body, .. }, .. }) => {
+                    let ok = eligible(&name.name)
+                        && !body.is_empty()
+                        && !body.iter().any(|t| t.kind == PpTokenKind::Punct && t.text.starts_with('#'));
+                    ok.then(|| name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        // A definition in a conditional group is only removed, when nothing
+        // uses it.
+        let mut nested = Vec::new();
+        for it in &shader.items {
+            if let ExternalItem::Conditional(c) = it {
+                nested_defines(c, &mut nested);
+            }
+        }
+        for name in nested.into_iter().filter(|n| eligible(n)) {
+            let mut cand = shader.clone();
+            if remove_nested_define(&mut cand.items, &name) && !analyze(&cand).all_names.contains(&name) && sel.take() {
+                *shader = cand;
+                n += 1;
+                progress = true;
+            }
+        }
+        for name in candidates {
+            let Some((at, params, body)) = shader.items.iter().enumerate().find_map(|(i, it)| match it {
+                ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name: d, params, body }, .. }) if d.name == name => {
+                    Some((i, params.clone(), body.clone()))
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            let mut cand = shader.clone();
+            cand.items.remove(at);
+            let mut x = Expand { name: &name, params: params.as_deref(), body: &body, opts: &opts, next_id: cand.id_bound(), failed: false };
+            for it in &mut cand.items[at..] {
+                x.visit_external_item(it);
+            }
+            if x.failed {
+                continue;
+            }
+            cand.next_id = x.next_id;
+            if analyze(&cand).all_names.contains(&name) {
+                continue;
+            }
+            if sel.take() {
+                *shader = cand;
+                n += 1;
+                progress = true;
+            }
+        }
+        if !progress {
+            return n;
+        }
+    }
+}
+
+fn nested_defines(c: &Conditional<ExternalItem>, out: &mut Vec<String>) {
+    for b in &c.branches {
+        let BranchBody::Items(items) = &b.body else { continue };
+        for it in items {
+            match it {
+                ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name, .. }, .. }) => out.push(name.name.clone()),
+                ExternalItem::Conditional(c) => nested_defines(c, out),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Remove the `#define` of `name` inside a conditional group of `items`.
+fn remove_nested_define(items: &mut [ExternalItem], name: &str) -> bool {
+    fn branch(items: &mut Vec<ExternalItem>, name: &str) -> bool {
+        let at = items.iter().position(
+            |it| matches!(it, ExternalItem::Directive(Directive { kind: DirectiveKind::Define { name: d, .. }, .. }) if d.name == name),
+        );
+        if let Some(at) = at {
+            items.remove(at);
+            return true;
+        }
+        remove_nested_define(items, name)
+    }
+    items.iter_mut().any(|it| match it {
+        ExternalItem::Conditional(c) => {
+            c.branches.iter_mut().any(|b| match &mut b.body {
+                BranchBody::Items(items) => branch(items, name),
+                BranchBody::Raw(_) => false,
+            })
+        }
+        _ => false,
+    })
+}
+
+struct Expand<'a> {
+    name: &'a str,
+    params: Option<&'a [Ident]>,
+    body: &'a [PpToken],
+    opts: &'a crate::ParseOptions,
+    next_id: u32,
+    failed: bool,
+}
+
+impl Expand<'_> {
+    /// The expression the use `site` (a call or name) expands to, if it is
+    /// one operand on its own. `field_base`: the use is the operand of `.`.
+    fn expand(&mut self, site: &Expr, field_base: bool) -> Option<Expr> {
+        let args: Vec<String> = match (&site.kind, self.params) {
+            (ExprKind::Call { args, .. }, Some(ps)) if args.len() == ps.len() => {
+                args.iter().map(crate::print::print_expr).collect()
+            }
+            (ExprKind::Ident(_), None) => Vec::new(),
+            _ => return None,
+        };
+        if args.iter().any(|a| crate::lexer::lex(a).tokens.iter().any(|t| matches!(&t.tok, crate::lexer::Tok::Ident(s) if s == self.name))) {
+            return None;
+        }
+        let mut text = String::new();
+        for t in self.body {
+            let param = (t.kind == PpTokenKind::Ident)
+                .then(|| self.params.and_then(|ps| ps.iter().position(|p| p.name == t.text)))
+                .flatten();
+            text.push(' ');
+            text.push_str(param.map_or(&t.text, |i| &args[i]));
+        }
+        let src = format!("void f(){{x={text};}}");
+        let parsed = crate::parse(&src, self.opts).ok()?;
+        let [ExternalItem::Function(f)] = parsed.items.as_slice() else { return None };
+        let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, _, rhs), .. }), .. }] =
+            f.body.stmts.as_slice()
+        else {
+            return None;
+        };
+        let mut e = (**rhs).clone();
+        let operand = e.source_grouping > 0
+            || match e.kind {
+                ExprKind::Ident(_) | ExprKind::Bool(_) | ExprKind::Call { .. } | ExprKind::Field(..) | ExprKind::Index(..) => true,
+                ExprKind::Int(_) | ExprKind::Float(_) => !field_base,
+                _ => false,
+            };
+        if !operand {
+            return None;
+        }
+        e.grouping += site.grouping;
+        e.source_grouping += site.source_grouping;
+        let mut fix = Fix { span: site.span, macro_argument: site.macro_argument, next_id: self.next_id };
+        fix.visit_expr(&mut e);
+        self.next_id = fix.next_id;
+        Some(e)
+    }
+}
+
+impl VisitMut for Expand<'_> {
+    fn visit_expr(&mut self, e: &mut Expr) {
+        let is_use = |e: &Expr| match &e.kind {
+            ExprKind::Call { callee: Callee::Name(n), .. } => n.name == self.name,
+            ExprKind::Ident(i) => i.name == self.name,
+            _ => false,
+        };
+        if is_use(e) {
+            match self.expand(e, false) {
+                Some(new) => *e = new,
+                None => self.failed = true,
+            }
+            return;
+        }
+        if let ExprKind::Field(b, _) = &mut e.kind {
+            if is_use(b) {
+                match self.expand(b, true) {
+                    Some(new) => **b = new,
+                    None => self.failed = true,
+                }
+                return;
+            }
+        }
+        crate::visit::walk_mut::expr(self, e);
+    }
+}
+
+/// Give parsed expansion nodes fresh ids and the span of the use; inside a
+/// macro argument they keep every parenthesis and literal spelling.
+struct Fix {
+    span: crate::Span,
+    macro_argument: bool,
+    next_id: u32,
+}
+
+impl Fix {
+    fn id(&mut self) -> NodeId {
+        self.next_id += 1;
+        NodeId(self.next_id - 1)
+    }
+}
+
+impl VisitMut for Fix {
+    fn visit_expr(&mut self, e: &mut Expr) {
+        e.id = self.id();
+        e.span = self.span;
+        if self.macro_argument {
+            e.macro_argument = true;
+            e.grouping = e.source_grouping;
+        }
+        crate::visit::walk_mut::expr(self, e);
+    }
+    fn visit_ident(&mut self, i: &mut Ident, _role: crate::visit::IdentRole) {
+        i.id = self.id();
+        i.span = self.span;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

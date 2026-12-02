@@ -27,6 +27,9 @@
 //! * `inline_macro_constants`: `#define N 16` … `x*N` → `x*16` for a
 //!   file-private object-like macro whose body is one number (see
 //!   [`crate::inline::inline_macro_constants`]).
+//! * `expand_macros`: replace each use of a file-private macro by its
+//!   expansion when that is one operand on its own, and remove the
+//!   `#define` (see [`crate::inline::expand_macros`]).
 //! * `resolve_macro_guards`: once the group knows every visible macro name,
 //!   lower the parenthesis and literal-spelling guards that parsing added
 //!   because the file's imports were unknown (see
@@ -90,6 +93,8 @@ pub struct TransformOptions {
     pub float_initializer_int_literals: bool,
     /// Replace file-private object-like macros whose body is one number by that number.
     pub inline_macro_constants: bool,
+    /// Expand file-private macros at their uses and remove their definitions.
+    pub expand_macros: bool,
     /// Drop parentheses and literal-spelling guards that parsing added for
     /// imports whose macros were unknown, once the group knows every macro name.
     pub resolve_macro_guards: bool,
@@ -97,7 +102,7 @@ pub struct TransformOptions {
 
 impl TransformOptions {
     /// Names accepted by [`TransformOptions::set`].
-    pub const NAMES: [&'static str; 20] = [
+    pub const NAMES: [&'static str; 21] = [
         "merge_declarations",
         "remove_braces",
         "compound_assignment",
@@ -117,6 +122,7 @@ impl TransformOptions {
         "constructor_splats",
         "float_initializer_int_literals",
         "inline_macro_constants",
+        "expand_macros",
         "resolve_macro_guards",
     ];
 
@@ -142,6 +148,7 @@ impl TransformOptions {
             "constructor_splats" => &mut self.constructor_splats,
             "float_initializer_int_literals" => &mut self.float_initializer_int_literals,
             "inline_macro_constants" => &mut self.inline_macro_constants,
+            "expand_macros" => &mut self.expand_macros,
             "resolve_macro_guards" => &mut self.resolve_macro_guards,
             _ => return Err(format!("unknown transformation `{name}` (known: {})", Self::NAMES.join(", "))),
         };
@@ -170,6 +177,7 @@ impl TransformOptions {
         constructor_splats: false,
         float_initializer_int_literals: false,
         inline_macro_constants: false,
+        expand_macros: false,
         resolve_macro_guards: false,
     };
 
@@ -201,6 +209,7 @@ impl TransformOptions {
                 float_initializer_int_literals: true,
                 // The compiler sees the same tokens after preprocessing.
                 inline_macro_constants: true,
+                expand_macros: true,
                 // Only parentheses the tree already implies are dropped.
                 resolve_macro_guards: true,
             },
@@ -233,6 +242,7 @@ impl TransformOptions {
                 constructor_splats: true,
                 float_initializer_int_literals: true,
                 inline_macro_constants: true,
+                expand_macros: true,
                 resolve_macro_guards: true,
             },
         }
@@ -282,6 +292,10 @@ pub fn passes(t: &TransformOptions) -> Vec<(&'static str, Pass)> {
     }
     if t.remove_unused {
         v.push(("remove_unused", |s, c| remove_unused(s, c.dead)));
+    }
+    // After `remove_unused`: removed code can leave macros unused.
+    if t.expand_macros {
+        v.push(("expand_macros", |s, c| expand_macros_sites(s, &mut Sites::all(), c)));
     }
     if t.drop_include_version {
         v.push(("drop_include_version", |s, c| if c.version_removable { drop_include_version(s) } else { 0 }));
@@ -361,6 +375,10 @@ fn inline_macro_constants_sites(s: &mut Shader, sites: &mut Sites, c: &PassConte
     crate::inline::inline_macro_constants(s, c.private, c.preserve, c.external_defines, sites)
 }
 
+fn expand_macros_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
+    crate::inline::expand_macros(s, c.private, c.preserve, c.external_defines, c.macros, sites)
+}
+
 fn constructor_swizzles_sites(s: &mut Shader, sites: &mut Sites, c: &PassContext) -> usize {
     let types = crate::types::infer(s, c.env);
     crate::simplify::constructor_swizzles(s, &types, c.macros, sites)
@@ -393,6 +411,7 @@ fn site_pass(name: &str) -> Option<SitePass> {
         "constructor_splats" => Some(|s, sites, c| crate::simplify::constructor_splats(s, c.macros, sites)),
         "float_initializer_int_literals" => Some(float_initializer_sites),
         "inline_macro_constants" => Some(inline_macro_constants_sites),
+        "expand_macros" => Some(expand_macros_sites),
         "resolve_macro_guards" => Some(|s, sites, c| crate::group::resolve_macro_guards(s, c.macros, sites)),
         _ => None,
     }

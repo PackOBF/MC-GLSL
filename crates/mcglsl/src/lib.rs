@@ -223,7 +223,7 @@ pub struct Shader {
     pub line_index: LineIndex,
     /// Non-fatal diagnostics produced while parsing.
     pub warnings: Vec<Diagnostic>,
-    next_id: u32,
+    pub(crate) next_id: u32,
 }
 
 impl Shader {

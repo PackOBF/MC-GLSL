@@ -862,14 +862,21 @@ fn plan_renames(
     forbidden.extend(ext.defines.iter().cloned());
     forbidden.extend(ext.reserved.iter().cloned());
     forbidden.extend(opts.preserve.iter().cloned());
-    // Every spelling in each unit (fields, swizzles, layout ids, ...): a
-    // macro must not take any of them. Only the macro's own units (and
-    // files) matter, so unrelated files in the group (such as fallback
-    // vanilla sources) do not change its name.
-    let unit_all_names: Vec<HashSet<&String>> =
-        group.units.iter().map(|u| u.files.iter().flat_map(|&f| syms[f].all_names.iter()).collect()).collect();
+    // Spellings a macro must not take (fields, swizzles, layout ids, ...):
+    // those of its own files and units, and those of every complete unit.
+    // Files only in incomplete units (such as the fallback vanilla sources
+    // of pack processing, which metadata stubs replace on the other path)
+    // do not change its name.
+    let complete_names: HashSet<&String> = group
+        .units
+        .iter()
+        .enumerate()
+        .filter(|&(u, _)| !tainted_unit[u])
+        .flat_map(|(_, u)| u.files.iter().flat_map(|&f| syms[f].all_names.iter()))
+        .collect();
     let macro_clash = |id: &Identity, cand: &String| {
-        id.units.iter().any(|&u| unit_all_names[u].contains(cand))
+        complete_names.contains(cand)
+            || id.units.iter().any(|&u| group.units[u].files.iter().any(|&f| syms[f].all_names.contains(cand)))
             || id.files.iter().any(|&f| syms[f].all_names.contains(cand))
     };
 

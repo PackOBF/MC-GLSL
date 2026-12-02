@@ -30,8 +30,9 @@ row in either metric.
 | 16 | `constructor_splats` (B, A) | 486194 / 239497 | 435054 / 228974 | 389317 / 215729 | 327282 / 198193 | 0 | `corpus-r3-1.json` |
 | 17 | `float_initializer_int_literals` (B, A, savings in B) | 486194 / 239497 | 435054 / 228974 | 389310 / 215728 | 327282 / 198193 | 0 | `corpus-r3-2.json` |
 | 18 | `inline_macro_constants`, `resolve_macro_guards` (B, A); mixed `int`/`float` literal folds (A). Vanilla stages rarely define numeric macros; on a pack layered over vanilla includes the three save 3–4% raw | 486194 / 239497 | 435054 / 228974 | 389232 / 215664 | 327204 / 198135 | 0 | `corpus-r4-macros.json` |
+| 19 | `expand_macros` (B, A): file-private macros expanded at their uses where the expansion is one operand, unused definitions removed (also in conditional groups). On a pack layered over vanilla includes, stage macros are also renamed now (pack mode no longer disables macro renaming) | 486194 / 239497 | 435054 / 228974 | 388878 / 215488 | 326734 / 197847 | 0 | `corpus-r5-expand.json` |
 
-Current savings (row 18):
+Current savings (row 19):
 
 | Output | Raw | vs original | vs minified | DEFLATE | vs original | vs minified |
 |---|---|---|---|---|---|---|
