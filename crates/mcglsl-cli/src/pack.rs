@@ -1,16 +1,16 @@
 //! Process a resource pack as an override layer on top of other resources.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
 use mcglsl::pack::metadata;
 use mcglsl::pack::{PackOptions, PackShader, Vanilla};
-use mcglsl::{McVersion, PrintStyle};
+use mcglsl::{McVersion, ObfuscationStats, PrintStyle};
 use serde_json::Value;
 
-use crate::{obf, Args, ObfuscatedTree};
+use crate::{obf, Args};
 
 type Format = (u64, u64);
 
@@ -27,20 +27,22 @@ fn format(value: &Value, implicit_minor: u64) -> Option<Format> {
 }
 
 fn format_range(pack: &Value) -> Option<(Format, Format)> {
-    const ANY_MINOR: u64 = i32::MAX as u64;
     if pack.get("min_format").is_some() || pack.get("max_format").is_some() {
-        return Some((
-            format(&pack["min_format"], 0)?,
-            format(&pack["max_format"], ANY_MINOR)?,
-        ));
+        return version_range(pack);
     }
-    let supported = &pack["supported_formats"];
+    let singleton = &pack["pack_format"];
+    let supported = pack.get("supported_formats").filter(|v| !v.is_null()).unwrap_or(singleton);
+    major_range(supported)
+}
+
+fn version_range(entry: &Value) -> Option<(Format, Format)> {
+    Some((format(&entry["min_format"], 0)?, format(&entry["max_format"], i32::MAX as u64)?))
+}
+
+fn major_range(supported: &Value) -> Option<(Format, Format)> {
+    const ANY_MINOR: u64 = i32::MAX as u64;
     let inclusive_major = |min, max| Some(((min, 0), (max, ANY_MINOR)));
     match supported {
-        Value::Null => {
-            let major = pack["pack_format"].as_u64()?;
-            inclusive_major(major, major)
-        }
         Value::Number(n) => inclusive_major(n.as_u64()?, n.as_u64()?),
         Value::Array(a) if a.len() == 2 => inclusive_major(a[0].as_u64()?, a[1].as_u64()?),
         Value::Object(o) => inclusive_major(
@@ -51,11 +53,47 @@ fn format_range(pack: &Value) -> Option<(Format, Format)> {
     }
 }
 
-pub(super) fn infer_version(input: &Path, args: &Args) -> Option<McVersion> {
-    let meta: Value =
-        serde_json::from_slice(&std::fs::read(input.join("pack.mcmeta")).ok()?).ok()?;
+pub(super) fn read_meta(input: &Path) -> Value {
+    std::fs::read(input.join("pack.mcmeta"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null)
+}
+
+pub(super) fn declares_overlays(meta: &Value) -> bool {
+    let entries = &meta["overlays"]["entries"];
+    !entries.is_null() && !entries.as_array().is_some_and(Vec::is_empty)
+}
+
+fn active_overlays(meta: &Value, pack_format: Format) -> Option<Vec<&str>> {
+    let mut active = Vec::new();
+    for entry in meta["overlays"]["entries"].as_array()? {
+        let directory = entry["directory"].as_str()?;
+        if matches!(directory, "" | "." | "..") || directory.contains(['/', '\\', ':', '\0']) {
+            return None;
+        }
+        // Legacy clients read "formats", while clients with minor formats
+        // use the explicit range when present.
+        let (min, max) = if (pack_format.0 < 65 && entry.get("formats").is_some())
+            || (entry.get("min_format").is_none() && entry.get("max_format").is_none())
+        {
+            major_range(&entry["formats"])?
+        } else {
+            version_range(entry)?
+        };
+        if min > max {
+            return None;
+        }
+        if (min..=max).contains(&pack_format) {
+            active.push(directory);
+        }
+    }
+    Some(active)
+}
+
+pub(super) fn infer_version(meta: &Value, args: &Args) -> Option<McVersion> {
     let (min, max) = format_range(&meta["pack"])?;
-    // Ranges covering multiple versions use the unknown-version policy.
+    // Infer a single version only when the pack format identifies it.
     let mut matches = BTreeSet::new();
     for (version, version_format) in known_formats(args) {
         if (min..=max).contains(&version_format) {
@@ -110,30 +148,49 @@ pub(super) fn context(args: &Args, mc: Option<&McVersion>) -> (mcglsl::Externals
     (ext, pairs)
 }
 
-/// Parse every shader under `<root>/shaders` as `<namespace>:shaders/...`,
-/// adding identifier-like strings of JSON files there to `json_names`.
-fn load_shaders(root: &Path, namespace: &str, json_names: &mut BTreeSet<String>) -> Result<Vec<PackShader>, String> {
+/// Index the resources under this shader root by the IDs Minecraft resolves.
+fn shader_resources(root: &Path, namespace: &str, resources: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
     let mut files = Vec::new();
     crate::walk_files(&root.join("shaders"), &mut files).map_err(|e| format!("{}: {e}", root.display()))?;
+    for path in files {
+        if crate::is_shader_file(&path) || path.extension().is_some_and(|e| e == "json") {
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            resources.insert(format!("{namespace}:{rel}"), path);
+        }
+    }
+    Ok(())
+}
+
+fn load_shaders(resources: &BTreeMap<String, PathBuf>, json_names: &mut BTreeSet<String>) -> Result<Vec<PackShader>, String> {
     let mut out = Vec::new();
-    for f in &files {
-        let rel = f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+    for (id, f) in resources {
         if f.extension().is_some_and(|e| e == "json") {
             if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(f).unwrap_or_default()) {
                 mcglsl::pack::add_json_strings(&v, json_names);
             }
-        } else if crate::is_shader_file(f) {
+        } else {
             let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
-            out.push(PackShader::parse(format!("{namespace}:{rel}"), &src));
+            out.push(PackShader::parse(id.clone(), &src));
         }
     }
     Ok(out)
 }
 
+fn read_export(path: &str) -> Result<metadata::Export, String> {
+    std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| metadata::Export::from_json(&text))
+}
+
 /// Where unseen vanilla resources come from: `--vanilla-dir`, `--no-metadata`,
 /// `--metadata FILE`, or the export embedded for the version.
-fn fallback(args: &Args, mc: Option<&McVersion>, json_names: &mut BTreeSet<String>) -> Result<Vanilla, String> {
-    if let Some(dir) = args.get("--vanilla-dir") {
+fn fallback(
+    args: &Args,
+    mc: Option<&McVersion>,
+    json_names: &mut BTreeSet<String>,
+    single_target: bool,
+) -> Result<Vanilla, String> {
+    if let Some(dir) = args.get("--vanilla-dir").filter(|_| single_target) {
         let dir = PathBuf::from(dir);
         if !dir.join("shaders").is_dir() {
             return Err(format!(
@@ -141,7 +198,9 @@ fn fallback(args: &Args, mc: Option<&McVersion>, json_names: &mut BTreeSet<Strin
                 dir.display()
             ));
         }
-        return Ok(Vanilla::Sources(load_shaders(&dir, "minecraft", json_names)?));
+        let mut resources = BTreeMap::new();
+        shader_resources(&dir, "minecraft", &mut resources)?;
+        return Ok(Vanilla::Sources(load_shaders(&resources, json_names)?));
     }
     if args.has("--no-metadata") {
         return Ok(Vanilla::None("disabled by --no-metadata".into()));
@@ -152,17 +211,15 @@ fn fallback(args: &Args, mc: Option<&McVersion>, json_names: &mut BTreeSet<Strin
         ));
     };
     if let Some(path) = args.get("--metadata") {
-        let loaded = std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| metadata::Export::from_json(&t));
-        return Ok(match loaded {
-            Err(e) => Vanilla::None(format!("{path}: {e}")),
-            Ok(e) if &e.minecraft != mc => Vanilla::None(format!(
+        match read_export(path) {
+            Err(e) => return Ok(Vanilla::None(format!("{path}: {e}"))),
+            Ok(e) if &e.minecraft == mc => return Ok(Vanilla::Metadata(Arc::new(e), path.to_owned())),
+            Ok(e) if single_target => return Ok(Vanilla::None(format!(
                 "{path} describes Minecraft {}, not {mc}",
                 e.minecraft
-            )),
-            Ok(e) => Vanilla::Metadata(Arc::new(e), path.to_owned()),
-        });
+            ))),
+            Ok(_) => {}
+        }
     }
     Ok(match metadata::embedded_for(mc) {
         None => Vanilla::None(format!("this build has no metadata for Minecraft {mc}")),
@@ -170,57 +227,145 @@ fn fallback(args: &Args, mc: Option<&McVersion>, json_names: &mut BTreeSet<Strin
     })
 }
 
+type PackOutput = (BTreeMap<PathBuf, String>, ObfuscationStats, Vec<String>);
+
 /// Print overrides only. Fallback files supply lookup and macro context; they
 /// do not become resources in the output pack.
 pub(super) fn process_open_tree(
     input: &Path,
-    roots: &[(PathBuf, String)],
+    meta: &Value,
     args: &Args,
     mc: Option<&McVersion>,
     style: PrintStyle,
-) -> Result<ObfuscatedTree, String> {
-    let (mut ext, _) = context(args, mc);
-    let mut shaders = Vec::new();
-    for (root, ns) in roots {
-        shaders.extend(load_shaders(root, ns, &mut ext.names)?);
-    }
-    let vanilla = fallback(args, mc, &mut ext.names)?;
-    let has_overlays = std::fs::read(input.join("pack.mcmeta"))
-        .ok()
-        .and_then(|meta| serde_json::from_slice::<Value>(&meta).ok())
-        .is_some_and(|meta| {
-            meta["overlays"]["entries"]
-                .as_array()
-                .is_some_and(|entries| !entries.is_empty())
+) -> Result<PackOutput, String> {
+    let overlays = declares_overlays(meta);
+    let mut targets = Vec::new();
+    if overlays {
+        let mut formats: BTreeMap<_, _> = known_formats(args).into_iter().collect();
+        if let Some(export) = args.get("--metadata").and_then(|path| read_export(path).ok()) {
+            formats.entry(export.minecraft).or_insert(export.pack_version);
+        }
+        let range = format_range(&meta["pack"]);
+        let matches = formats.into_iter().filter(|(version, format)| {
+            if let Some(mc) = mc {
+                version == mc
+            } else {
+                range.is_some_and(|(min, max)| (min..=max).contains(format))
+            }
         });
-    let opts = PackOptions {
-        minecraft: mc.cloned(),
-        has_overlays,
+        targets.extend(matches.map(|(version, format)| (Some(version), Some(format))));
+    }
+    if targets.is_empty() {
+        targets.push((mc.cloned(), None));
+    }
+
+    let single_target = targets.len() == 1;
+    if !single_target && args.get("--vanilla-dir").is_some() {
+        eprintln!("note: using per-version vanilla metadata for this range; --vanilla-dir supplies sources for one version");
+    }
+    let mut base = BTreeMap::new();
+    for (root, ns) in crate::tree_roots(input) {
+        shader_resources(&root, &ns, &mut base)?;
+    }
+    let mut candidates = BTreeMap::<PathBuf, Option<String>>::new();
+    let mut failures = BTreeSet::new();
+    let mut stats = ObfuscationStats::default();
+    let mut symbol_maps = Vec::new();
+    let mut opts = PackOptions {
         style,
-        obfuscate: if args.has("--obfuscate") { Some(crate::obf_options(args)?) } else { None },
+        obfuscate: args.has("--obfuscate").then(|| crate::obf_options(args)).transpose()?,
         cost: Some(obf::deflate_cost()),
+        ..PackOptions::default()
     };
-    let result = mcglsl::pack::process_overrides(&shaders, &vanilla, &ext, &opts);
-    for note in &result.notes {
-        eprintln!("note: {note}");
-    }
-    let mut outputs = Vec::new();
-    for file in result.files {
-        if !file.kept.is_empty() {
-            eprintln!("kept unchanged: {}: {}", file.id, file.kept.join("; "));
+
+    for (mc, format) in targets {
+        let (mut ext, _) = context(args, mc.as_ref());
+        let mut resources = base.clone();
+        let layers = format.and_then(|format| active_overlays(meta, format));
+        opts.has_overlays = overlays && layers.is_none();
+        if let Some(layers) = layers {
+            for dir in layers {
+                for (root, ns) in crate::tree_roots(&input.join(dir)) {
+                    shader_resources(&root, &ns, &mut resources)?;
+                }
+            }
+        } else if opts.has_overlays {
+            eprintln!("note: could not determine the active pack overlays");
         }
-        if let Some(text) = file.output {
-            let rel = file.id.split_once(':').unwrap().1.to_owned();
-            outputs.push((file.id, rel, text));
+        let shaders = load_shaders(&resources, &mut ext.names)?;
+        let vanilla = fallback(args, mc.as_ref(), &mut ext.names, single_target)?;
+        let label = mc.as_ref().filter(|_| overlays)
+            .map(|mc| format!(" (Minecraft {mc})")).unwrap_or_default();
+        opts.minecraft = mc;
+        let result = mcglsl::pack::process_overrides(&shaders, &vanilla, &ext, &opts);
+        for note in result.notes {
+            eprintln!("note{label}: {note}");
+        }
+        let relative = |id: &str| resources[id].strip_prefix(input).unwrap();
+        for (id, msg) in result.failed {
+            failures.insert(format!("{}{label}: {msg}", relative(&id).display()));
+        }
+        let mut first_seen = BTreeSet::new();
+        for file in result.files {
+            let path = relative(&file.id);
+            if !file.kept.is_empty() {
+                let name = if overlays { path.display().to_string() } else { file.id };
+                eprintln!("kept unchanged: {name}{label}: {}", file.kept.join("; "));
+            }
+            if overlays && opts.obfuscate.is_some() && !candidates.contains_key(path) {
+                first_seen.insert(path);
+            }
+            // A keep decision or byte mismatch vetoes the rewrite for this
+            // physical file, even if a later target produces a candidate.
+            candidates.entry(path.to_path_buf())
+                .and_modify(|previous| {
+                    if previous.is_some() && *previous != file.output {
+                        if file.output.is_some() {
+                            eprintln!("kept unchanged: {}: checked Minecraft versions produced different output", path.display());
+                        }
+                        *previous = None;
+                    }
+                })
+                .or_insert(file.output);
+        }
+        if overlays {
+            for mut entry in result.stats.map {
+                if entry.files.iter().all(|id| resources.contains_key(id) && first_seen.contains(relative(id))) {
+                    entry.files = entry.files.iter().map(|id| relative(id).to_string_lossy().into_owned()).collect();
+                    symbol_maps.push(entry);
+                }
+            }
+        } else {
+            stats = result.stats;
         }
     }
-    let failures = result.failed.iter().map(|(id, msg)| format!("{id}: {msg}")).collect();
-    Ok((outputs, result.stats, failures))
+
+    let outputs: BTreeMap<_, _> = candidates.into_iter()
+        .filter_map(|(path, output)| output.map(|text| (path, text)))
+        .collect();
+    if overlays {
+        // The same physical file can appear in several runs. Count only the
+        // symbols from a run whose output is actually written, once per file.
+        for entry in symbol_maps {
+            if entry.files.is_empty() || !entry.files.iter().all(|f| outputs.contains_key(Path::new(f))) {
+                continue;
+            }
+            if entry.new.is_some() {
+                stats.renamed_identifiers += 1;
+                stats.renamed_occurrences += entry.occurrences;
+            }
+            if let Some(reason) = entry.preserved {
+                *stats.preserved.entry(reason.as_str()).or_default() += 1;
+            }
+            stats.map.push(entry);
+        }
+    }
+    Ok((outputs, stats, failures.into_iter().collect()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::format_range;
+    use super::{active_overlays, format_range};
     use serde_json::json;
 
     #[test]
@@ -245,5 +390,18 @@ mod tests {
             Some(((97, 1), (97, 1)))
         );
         assert_eq!(format_range(&json!({"min_format": [97, 1]})), None);
+    }
+
+    #[test]
+    fn overlay_format_ranges() {
+        let meta = json!({"overlays": {"entries": [
+            {"directory": "legacy", "formats": {"min_inclusive": 34, "max_inclusive": 46}},
+            {"directory": "modern", "min_format": [97, 1], "max_format": [97]}
+        ]}});
+        assert_eq!(active_overlays(&meta, (46, 0)), Some(vec!["legacy"]));
+        assert_eq!(active_overlays(&meta, (97, 0)), Some(vec![]));
+        assert_eq!(active_overlays(&meta, (97, 1)), Some(vec!["modern"]));
+        assert_eq!(active_overlays(&meta, (97, 2)), Some(vec!["modern"]));
+        assert_eq!(active_overlays(&meta, (98, 0)), Some(vec![]));
     }
 }

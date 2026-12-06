@@ -63,7 +63,7 @@ cargo run --release -p mcglsl-cli --features validation -- \
 
 A single-file `obfuscate` call under a `shaders/` tree analyzes the tree and emits only the requested file. Directory obfuscation emits shader files. `process-pack` copies the pack and treats its shaders as overrides over matching vanilla assets. It uses vanilla shaders for analysis and leaves them out of the output. Include files and potentially unsafe importers are copied byte for byte, and stage interfaces, macro names, and field names are preserved so untouched vanilla shaders can still use the overrides. The vanilla context comes from compact per-version metadata embedded in the binary, so `process-pack` runs offline without the corpus, the repository or a Minecraft installation. Use `--mc-version` to select the target explicitly, `--metadata FILE` to supply an export, or `--vanilla-dir` to analyze a version directory containing `shaders/` instead. Each file kept byte for byte is reported with its reason. [Pack processing and switches](docs/ARCHITECTURE.md#resource-pack-processing) · [Pack metadata](docs/PACK_METADATA.md)
 
-Use `process-pack --assume-complete` for a closed shader set when all cooperating stages and includes are supplied and deployed together. With `--obfuscate`, this enables coordinated rewrites that can change shared symbols. Use separate output directories and fresh paths for rename maps.
+Use `process-pack --assume-complete` for a pack without overlays when all cooperating stages and includes are supplied and deployed together. With `--obfuscate`, this enables coordinated rewrites that can change shared symbols. Use separate output directories and fresh paths for rename maps.
 
 ## Library
 

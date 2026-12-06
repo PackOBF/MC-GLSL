@@ -110,7 +110,8 @@ impl Vanilla {
 pub struct PackOptions {
     /// Target version (selects import rules). `None` keeps every importer.
     pub minecraft: Option<McVersion>,
-    /// `pack.mcmeta` declares overlays, which may replace imported files.
+    /// Unresolved overlays may replace imported files. Leave this false
+    /// when `pack` already contains the winning overrides for this version.
     pub has_overlays: bool,
     /// Output style when not obfuscating (obfuscation always prints minified).
     pub style: PrintStyle,
@@ -211,7 +212,7 @@ fn load(shaders: &[PackShader], mc: Option<&McVersion>, names: &mut BTreeSet<Str
 /// Includes and files imported by other shaders keep their bytes; stages are
 /// kept when their import closure is unresolved, contains preprocessing that
 /// cannot be modeled, uses an import dialect the version does not process,
-/// or may be redirected by overlays. In a printed stage that imports files,
+/// or may be redirected by unresolved overlays. In a printed stage that imports files,
 /// only symbols private to the stage may be renamed or rewritten: they occur
 /// in the stage alone, under a spelling its imported files never use (see
 /// [`crate::group::Unit::open`]). Units without imports use the closed-set

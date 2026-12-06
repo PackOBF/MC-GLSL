@@ -264,6 +264,83 @@ fn synthetic_export(work: &Path, version: &str, files: &[(&str, &str)]) -> (Path
     (dir, out.join(format!("{version}.json")))
 }
 
+#[test]
+fn overlay_imports_follow_the_minor_pack_format() {
+    let work = scratch("overlay-minor");
+    let input = work.join("in");
+    let data = work.join("data");
+    // Keep both fixtures on the same import dialect so only the pack format
+    // determines which include the importer sees.
+    for (version, minor) in [("26.3.0", 0), ("26.3", 1)] {
+        put(data.join(format!("{version}.json")), &serde_json::json!({
+            "pack_version": {"major": 97, "minor": minor},
+            "contexts": []
+        }).to_string());
+    }
+    put(input.join("pack.mcmeta"), r#"{
+        "pack": {"min_format": [97, 0], "max_format": [97, 1], "description": "overlay test"},
+        "overlays": {"entries": [
+            {"directory": "first", "min_format": [97, 1], "max_format": [97, 1]},
+            {"directory": "last", "min_format": [97, 1], "max_format": [97, 1]}
+        ]}
+    }"#);
+    let importer = "assets/minecraft/shaders/core/importer.fsh";
+    let include = "assets/minecraft/shaders/include/value.glsl";
+    let stage = "assets/minecraft/shaders/core/shadowed.fsh";
+    let common = "assets/other/shaders/core/common.fsh";
+    let source = "#version 450\n#include <value.glsl>\n\nout float result;\n\nvoid main() {\n    result = VALUE;\n}\n";
+    let base_include = "#define VALUE 1.0\n";
+    let first_include = "#include <missing.glsl>\n";
+    let last_include = "#define VALUE float(__LINE__)\n";
+    let standalone = |value| format!("#version 450\n\nout float result;\n\nvoid main() {{\n    result = {value}.0;\n}}\n");
+    put(input.join(importer), source);
+    put(input.join(include), base_include);
+    put(input.join("first").join(include), first_include);
+    put(input.join("last").join(include), last_include);
+    put(input.join(stage), &standalone(1));
+    put(input.join("first").join(stage), &standalone(2));
+    put(input.join("last").join(stage), &standalone(3));
+    put(input.join(common), &standalone(4));
+
+    let run = |name, extra: &[&str]| {
+        let mut flags = vec!["--data", data.to_str().unwrap(), "--no-metadata", "--obfuscate"];
+        flags.extend_from_slice(extra);
+        let run = process(&work, &input, &work.join(name), &flags);
+        assert!(run.ok, "{}", run.stderr);
+        assert_eq!(run.text(include), base_include);
+        assert_eq!(run.text(&format!("first/{include}")), first_include);
+        assert_eq!(run.text(&format!("last/{include}")), last_include);
+        assert_eq!(run.text(&format!("first/{stage}")), standalone(2));
+        run
+    };
+    let below = run("below", &["--mc-version", "26.3.0"]);
+    assert!(below.text(importer).lines().count() < source.lines().count());
+    assert_ne!(below.text(stage), standalone(1));
+    assert_eq!(below.text(&format!("last/{stage}")), standalone(3));
+
+    let at = run("at", &["--mc-version", "26.3"]);
+    assert_ne!(at.text(importer), source);
+    let value_line = |text: &str| text.lines().position(|line| line.contains("VALUE")).unwrap();
+    assert!(value_line(&below.text(importer)) < value_line(source));
+    assert_eq!(value_line(&at.text(importer)), value_line(source));
+    assert_eq!(at.text(stage), standalone(1));
+    assert_ne!(at.text(&format!("last/{stage}")), standalone(3));
+
+    let both = run("both", &[]);
+    assert_eq!(both.text(importer), source);
+    assert!(both.stderr.contains("checked Minecraft versions produced different output"));
+    assert_eq!(both.text(stage), below.text(stage));
+    assert_eq!(both.text(&format!("last/{stage}")), at.text(&format!("last/{stage}")));
+    assert_ne!(both.text(common), standalone(4));
+    assert_eq!(both.text(common), below.text(common));
+    assert_eq!(both.text(common), at.text(common));
+
+    let unknown = run("unknown", &["--mc-version", "26.4"]);
+    assert_eq!(unknown.text(importer), source);
+    assert!(unknown.stderr.contains("could not determine the active pack overlays"));
+    fs::remove_dir_all(work).unwrap();
+}
+
 /// Imported macros that observe `__LINE__` or stringify their argument, via
 /// `#moj_import` (1.21.4) and `#include` (26.3).
 #[test]

@@ -493,37 +493,41 @@ fn cmd_process_pack(args: &Args) -> Result<ExitCode, String> {
     }
     let mut files = Vec::new();
     walk_files(&inp, &mut files).map_err(|e| e.to_string())?;
+    let meta = pack::read_meta(&inp);
+    let overlays = pack::declares_overlays(&meta);
     let mc = if let Some(v) = args.get("--mc-version") {
         Some(v.parse::<McVersion>()?)
+    } else if overlays {
+        None
     } else {
-        pack::infer_version(&inp, args)
+        pack::infer_version(&meta, args)
     };
-    let open = !args.has("--assume-complete");
+    let open = !args.has("--assume-complete") || overlays;
+    if overlays && args.has("--assume-complete") {
+        eprintln!("note: using open-pack safeguards for packs with overlays");
+    }
     // Processed shader outputs by path relative to the pack.
-    let mut processed: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
-    let mut failed = 0;
-    if open || args.has("--obfuscate") {
+    let (processed, stats, errors) = if open {
+        pack::process_open_tree(&inp, &meta, args, mc.as_ref(), style)?
+    } else if args.has("--obfuscate") {
         let roots = tree_roots(&inp);
-        let (outs, stats, errors) = if open {
-            pack::process_open_tree(&inp, &roots, args, mc.as_ref(), style)?
-        } else {
-            obfuscate_tree(&roots, args, mc.as_ref(), pack::context(args, mc.as_ref()))?
-        };
-        for f in &errors {
-            eprintln!("parse error (copied unchanged): {f}");
-        }
-        if open {
-            failed = errors.len();
-        }
-        for (id, rel, text) in outs {
+        let (outs, stats, errors) = obfuscate_tree(&roots, args, mc.as_ref(), pack::context(args, mc.as_ref()))?;
+        let outputs = outs.into_iter().map(|(id, rel, text)| {
             let ns = id.split_once(':').map_or("minecraft", |x| x.0);
             let p = if inp.join("shaders").is_dir() { PathBuf::from(rel) } else { Path::new("assets").join(ns).join(rel) };
-            processed.insert(p, text);
-        }
-        if args.has("--obfuscate") {
-            write_map(args, &stats)?;
-            eprintln!("{} identifiers renamed ({} occurrences)", stats.renamed_identifiers, stats.renamed_occurrences);
-        }
+            (p, text)
+        }).collect();
+        (outputs, stats, errors)
+    } else {
+        Default::default()
+    };
+    for f in &errors {
+        eprintln!("parse error (copied unchanged): {f}");
+    }
+    let mut failed = if open { errors.len() } else { 0 };
+    if args.has("--obfuscate") {
+        write_map(args, &stats)?;
+        eprintln!("{} identifiers renamed ({} occurrences)", stats.renamed_identifiers, stats.renamed_occurrences);
     }
     let cost = obf::deflate_cost();
     // A macro from an include can observe the includer's line numbers, so
