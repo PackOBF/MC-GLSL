@@ -450,6 +450,7 @@ impl Printer<'_> {
                 } else if self.pretty() && t.ws_before {
                     self.sp();
                 }
+                self.directive_token_line(t.span);
                 self.tok(t.text());
             }
         }

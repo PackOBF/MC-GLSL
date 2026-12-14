@@ -566,8 +566,9 @@ fn include_path_shared_include_and_single_stage() {
         assert_eq!(meta.kept(), source.kept(), "{case}");
         let out = meta.text(&format!("assets/minecraft/{rel}"));
         if shared {
-            assert_eq!(out, text);
-            assert!(meta.kept()[0].contains("imported by other shaders"), "{:?}", meta.kept());
+            assert!(meta.kept().is_empty(), "{:?}", meta.kept());
+            assert!(out.len() < text.len() && out.ends_with('\n'), "{out}");
+            assert!(out.contains("fog_spherical_distance") || out.contains("linear_fog"), "{out}");
         } else {
             assert!(meta.kept().is_empty(), "{:?}", meta.kept());
             assert!(out.len() < text.len() && out.contains("#include"));
@@ -629,8 +630,14 @@ fn imported_stages_and_nested_quoted_imports() {
                 // because lib.glsl never uses its spelling.
                 assert!(out.contains("SCALE("), "{out}");
             } else {
-                assert_eq!(out, text);
-                assert!(meta.kept()[0].contains("imported by other shaders"), "{:?}", meta.kept());
+                assert!(meta.kept().is_empty(), "{:?}", meta.kept());
+                assert!(
+                    out.contains("#version 150")
+                        && out.contains("sharedValue")
+                        && out.contains("libValue(3.0)")
+                        && out.ends_with('\n'),
+                    "{out}"
+                );
             }
             fs::remove_dir_all(work.join(case).join("meta")).unwrap();
             fs::remove_dir_all(work.join(case).join("src")).unwrap();

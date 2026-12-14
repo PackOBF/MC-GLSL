@@ -201,9 +201,13 @@ fn partial_packs_link_against_unchanged_vanilla() {
                 } else if id == CLOUDS {
                     assert!(out.contains("vertexDistance") && out.contains("linear_fog"));
                 } else {
-                    assert_eq!(
-                        out, src,
-                        "open include must keep its complete source and public symbols"
+                    assert!(
+                        out.len() < src.len()
+                            && out.ends_with('\n')
+                            && out.contains("linear_fog")
+                            && out.contains("fog_distance")
+                            && out.contains("#version"),
+                        "open include must minify conservatively while keeping public symbols and #version:\n{out}"
                     );
                 }
                 (id, out)
@@ -252,7 +256,14 @@ fn pack_without_corpus_preserves_macros_and_unknown_imports() {
     put(asset(&input, CUSTOM), include);
     put(asset(&input, POSITION), stage);
     process(&work, &input, &output, &["--mc-version", "1.21.4"]);
-    assert_eq!(read(asset(&output, CUSTOM)), include);
+    let out_custom = read(asset(&output, CUSTOM));
+    assert!(
+        out_custom.contains("#version 150")
+            && out_custom.contains("#define EXPORTED_MACRO(x)")
+            && out_custom.contains("__LINE__")
+            && out_custom.lines().count() == include.lines().count(),
+        "{out_custom}"
+    );
     assert_eq!(read(asset(&output, POSITION)), stage);
 
     let vanilla = work.join("fallback");

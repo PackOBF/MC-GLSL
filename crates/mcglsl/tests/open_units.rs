@@ -106,3 +106,114 @@ void main() {
     // The include reads `tintScale`: that macro is part of its interface.
     assert!(!renamed(&map, "tintScale") && out.contains("#define tintScale"), "{out}");
 }
+
+#[test]
+fn open_include_minifies_conservatively_with_macro_guards() {
+    let mc: McVersion = "1.21.4".parse().unwrap();
+    let inc_id = "minecraft:shaders/include/custom.glsl";
+    let inc_src = "#version 150
+// comment removed
+float computeValue(float inputVal) {
+    float scaled = (EXTERNAL_MACRO) * 2.0 + CALL_MACRO(0.5);
+    return scaled + inputVal;
+}
+";
+    let opts = PackOptions {
+        minecraft: Some(mc),
+        has_overlays: false,
+        style: PrintStyle::Minified,
+        obfuscate: Some(ObfuscateOptions::for_profile(Profile::Aggressive)),
+        cost: None,
+    };
+    let result = process_overrides(&[PackShader::parse(inc_id, inc_src)], &Vanilla::None("test".into()), &Externals::default(), &opts);
+    let file = result.files.iter().find(|f| f.id == inc_id).unwrap();
+    assert!(file.kept.is_empty(), "{:?}", file.kept);
+    let out = file.output.as_ref().unwrap();
+    assert!(out.len() < inc_src.len() && out.ends_with('\n'), "{out}");
+    // All symbols, #version, parens around unknown macros, and call-arg literals are preserved.
+    for keep in ["#version 150", "computeValue", "inputVal", "scaled", "(EXTERNAL_MACRO)", "CALL_MACRO(0.5)"] {
+        assert!(out.contains(keep), "missing `{keep}` in:\n{out}");
+    }
+    parse(out, &ParseOptions::for_path("shaders/include/custom.glsl")).unwrap();
+}
+
+#[test]
+fn unparsed_macro_dsl_include_does_not_block_importing_stage() {
+    let mc: McVersion = "1.21.4".parse().unwrap();
+    let cfg_id = "minecraft:shaders/include/_config.glsl";
+    let cfg_src = "// Statement-level macro DSL (not standalone GLSL)\nTEXT_EFFECT(rgb(255, 0, 0)) {\n    apply_shake();\n}\n";
+    let utils_id = "minecraft:shaders/include/utils.glsl";
+    let utils_src = "#define TEXT_EFFECT(C) if (check(C))\nvoid apply_shake() {}\nvoid runEffects() {\n#moj_import <minecraft:_config.glsl>\n}\n";
+    let stage_id = "minecraft:shaders/core/text.vsh";
+    let stage_src = "#version 150\n#moj_import <minecraft:utils.glsl>\nin vec3 Position;\nvoid main() {\n    vec4 localVertex = vec4(Position, 1.0);\n    gl_Position = localVertex;\n    runEffects();\n}\n";
+    let opts = PackOptions {
+        minecraft: Some(mc),
+        has_overlays: false,
+        style: PrintStyle::Minified,
+        obfuscate: Some(ObfuscateOptions::for_profile(Profile::Balanced)),
+        cost: None,
+    };
+    let pack = vec![
+        PackShader::parse(cfg_id, cfg_src),
+        PackShader::parse(utils_id, utils_src),
+        PackShader::parse(stage_id, stage_src),
+    ];
+    let result = process_overrides(&pack, &Vanilla::None("test".into()), &Externals::default(), &opts);
+    // _config.glsl is still reported as failed and kept unchanged.
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].0, cfg_id);
+    assert!(result.files.iter().find(|f| f.id == cfg_id).unwrap().output.is_none());
+    // utils.glsl is minified conservatively.
+    let utils = result.files.iter().find(|f| f.id == utils_id).unwrap();
+    assert!(utils.kept.is_empty(), "{:?}", utils.kept);
+    assert!(utils.output.as_ref().unwrap().contains("runEffects"));
+    // text.vsh resolves through the _config.glsl stub and obfuscates its private local.
+    let stage = result.files.iter().find(|f| f.id == stage_id).unwrap();
+    assert!(stage.kept.is_empty(), "{:?}", stage.kept);
+    let out = stage.output.as_ref().unwrap();
+    assert!(!out.contains("localVertex") && out.contains("runEffects()"), "{out}");
+    parse(out, &ParseOptions::for_path("shaders/core/text.vsh")).unwrap();
+}
+
+#[test]
+fn unparsed_include_with_opaque_preprocessing_still_keeps_importers() {
+    let mc: McVersion = "1.21.4".parse().unwrap();
+    let cfg_id = "minecraft:shaders/include/_opaque.glsl";
+    let cfg_src = "#define STR(x) #x\nTEXT_EFFECT(1) { apply(); }\n";
+    let stage_id = "minecraft:shaders/core/text.vsh";
+    let stage_src = "#version 150\n#moj_import <minecraft:_opaque.glsl>\nvoid main() { gl_Position = vec4(1.0); }\n";
+    let opts = PackOptions {
+        minecraft: Some(mc),
+        has_overlays: false,
+        style: PrintStyle::Minified,
+        obfuscate: Some(ObfuscateOptions::for_profile(Profile::Balanced)),
+        cost: None,
+    };
+    let pack = vec![PackShader::parse(cfg_id, cfg_src), PackShader::parse(stage_id, stage_src)];
+    let result = process_overrides(&pack, &Vanilla::None("test".into()), &Externals::default(), &opts);
+    let stage = result.files.iter().find(|f| f.id == stage_id).unwrap();
+    assert!(stage.output.is_none());
+    assert!(stage.kept.iter().any(|k| k.contains("preprocessing that cannot be modeled")), "{:?}", stage.kept);
+}
+
+#[test]
+fn mismatched_import_dialect_stage_minifies_without_obfuscating() {
+    let mc: McVersion = "26.3".parse().unwrap();
+    let stage_id = "minecraft:shaders/core/rendertype_text.fsh";
+    let stage_src = "#version 150\n#moj_import <minecraft:fog.glsl>\nout vec4 fragColor;\nvoid main() {\n    float localAlpha = (EXT_M) * 1.0;\n    fragColor = vec4(localAlpha);\n}\n";
+    let opts = PackOptions {
+        minecraft: Some(mc),
+        has_overlays: false,
+        style: PrintStyle::Minified,
+        obfuscate: Some(ObfuscateOptions::for_profile(Profile::Aggressive)),
+        cost: None,
+    };
+    let result = process_overrides(&[PackShader::parse(stage_id, stage_src)], &Vanilla::None("test".into()), &Externals::default(), &opts);
+    let stage = result.files.iter().find(|f| f.id == stage_id).unwrap();
+    assert!(stage.kept.is_empty(), "{:?}", stage.kept);
+    let out = stage.output.as_ref().unwrap();
+    // Minified (not obfuscated): keeps localAlpha, #moj_import, and macro parens.
+    assert!(out.len() < stage_src.len(), "{out}");
+    assert!(out.contains("localAlpha") && out.contains("#moj_import<minecraft:fog.glsl>") && out.contains("(EXT_M)"), "{out}");
+    parse(out, &ParseOptions::for_path("shaders/core/rendertype_text.fsh")).unwrap();
+}

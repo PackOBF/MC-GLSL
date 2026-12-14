@@ -30,6 +30,14 @@ use crate::obfuscate::CostFn;
 use crate::resolve::ImportStyle;
 use crate::{Diagnostics, Externals, McVersion, ObfuscateOptions, ObfuscationStats, ParseOptions, PrintStyle, Shader, SourceKind};
 
+/// Summary stub extracted from the token stream of an unparsed pack file
+/// (e.g. a statement-fragment include using caller-defined macros).
+#[derive(Clone, Debug)]
+struct UnparsedStub {
+    shader: Shader,
+    opaque: String,
+}
+
 /// A shader file of the pack (or of a vanilla source tree), parsed once and
 /// reusable for several target versions.
 #[derive(Clone, Debug)]
@@ -42,6 +50,99 @@ pub struct PackShader {
     pub mentions_source_location: bool,
     /// Identifiers of a file that failed to parse (its content is unknown, so they are never renamed).
     pub unparsed_identifiers: BTreeSet<String>,
+    /// Directive/macro stub for an unparsed file whose lexing succeeded cleanly.
+    unparsed_stub: Option<UnparsedStub>,
+}
+
+/// Build a directive/macro stub from a lexically clean unparsed file so
+/// importers can still resolve it conservatively without rewriting it.
+fn build_unparsed_stub(rel: &str, text: &str, lx: &crate::lexer::LexOutput) -> Option<UnparsedStub> {
+    use crate::lexer::{Tok, Token};
+    fn has_invalid(t: &Token) -> bool {
+        match &t.tok {
+            Tok::Invalid(_) | Tok::UnterminatedString(_) => true,
+            Tok::Directive(d) => d.tokens.iter().any(has_invalid),
+            _ => false,
+        }
+    }
+    if !lx.diagnostics.is_empty() || lx.tokens.iter().any(has_invalid) {
+        return None;
+    }
+    let mut summary = metadata::FileSummary {
+        version: None,
+        imports: Vec::new(),
+        import_tokens: BTreeSet::new(),
+        macros: BTreeSet::new(),
+        identifiers: BTreeSet::new(),
+        observes_source_location: false,
+        opaque: BTreeSet::new(),
+        used_by: BTreeSet::new(),
+    };
+    if text.starts_with('\u{FEFF}') {
+        summary.opaque.insert("byte-order-mark".into());
+    }
+    if !lx.directive_like_comments.is_empty() {
+        summary.opaque.insert("directive-in-comment".into());
+    }
+    for t in &lx.tokens {
+        let Tok::Directive(d) = &t.tok else { continue };
+        match d.name.as_str() {
+            "version" if summary.version.is_none() && !d.tokens.is_empty() => {
+                summary.version = Some(d.tokens.iter().map(Token::text).collect::<Vec<_>>().join(" "));
+            }
+            "moj_import" | "include" => match &d.header {
+                Some(h) if d.tokens.is_empty() && !h.path.contains('\n') => {
+                    let (o, c) = if h.angle { ('<', '>') } else { ('"', '"') };
+                    summary.imports.push(format!("{} {o}{}{c}", d.name, h.path));
+                }
+                _ => {
+                    summary.import_tokens.insert(d.name.clone());
+                    summary.opaque.insert("macro-form-import".into());
+                }
+            },
+            "define" => {
+                if let Some(name) = d.tokens.first().and_then(Token::ident) {
+                    summary.macros.insert(name.to_owned());
+                }
+                if d.tokens.iter().skip(1).any(|t| matches!(&t.tok, Tok::Punct(p) if *p == "#" || *p == "##")) {
+                    summary.opaque.insert("stringify-or-paste".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    let stub = crate::parse(&metadata::Export::stub_source(&summary), &ParseOptions::for_path(rel)).ok()?;
+    let opaque = summary.opaque.into_iter().collect::<Vec<_>>().join(", ");
+    Some(UnparsedStub { shader: stub, opaque })
+}
+
+/// Conservatively guard every expression against macros that unseen importers
+/// or unprocessed import directives might define.
+fn protect_all_expressions(shader: &mut Shader) {
+    use crate::{ast::*, visit::{walk_mut, IdentRole, VisitMut}};
+    struct Mark {
+        argument: bool,
+        contains_ident: bool,
+    }
+    impl VisitMut for Mark {
+        fn visit_ident(&mut self, _: &mut Ident, _: IdentRole) {
+            self.contains_ident = true;
+        }
+        fn visit_expr(&mut self, e: &mut Expr) {
+            let outer = self.contains_ident;
+            let argument = self.argument;
+            self.contains_ident = false;
+            self.argument |= matches!(&e.kind, ExprKind::Call { callee: Callee::Name(_), .. });
+            walk_mut::expr(self, e);
+            self.argument = argument;
+            e.macro_argument |= argument;
+            if argument || self.contains_ident {
+                e.grouping = e.source_grouping;
+            }
+            self.contains_ident |= outer;
+        }
+    }
+    walk_mut::items(&mut Mark { argument: false, contains_ident: false }, &mut shader.items);
 }
 
 impl PackShader {
@@ -51,6 +152,7 @@ impl PackShader {
         let rel = id.split_once(':').map_or(id.as_str(), |(_, r)| r);
         let shader = crate::parse(text, &ParseOptions::for_path(rel));
         let mut unparsed_identifiers = BTreeSet::new();
+        let mut unparsed_stub = None;
         if shader.is_err() {
             fn add(t: &crate::lexer::Token, out: &mut BTreeSet<String>) {
                 match &t.tok {
@@ -61,15 +163,18 @@ impl PackShader {
                     _ => {}
                 }
             }
-            for t in crate::lexer::lex(text).tokens {
-                add(&t, &mut unparsed_identifiers);
+            let lx = crate::lexer::lex(text);
+            for t in &lx.tokens {
+                add(t, &mut unparsed_identifiers);
             }
+            unparsed_stub = build_unparsed_stub(rel, text, &lx);
         }
         PackShader {
             id,
             shader,
             mentions_source_location: text.contains("__LINE__") || text.contains("__FILE__"),
             unparsed_identifiers,
+            unparsed_stub,
         }
     }
 
@@ -209,12 +314,15 @@ fn load(shaders: &[PackShader], mc: Option<&McVersion>, names: &mut BTreeSet<Str
 /// over `vanilla`. `externals` holds names the game looks up by string (see
 /// [`metadata::embedded_context`] and [`add_json_strings`]).
 ///
-/// Includes and files imported by other shaders keep their bytes; stages are
-/// kept when their import closure is unresolved, contains preprocessing that
-/// cannot be modeled, uses an import dialect the version does not process,
-/// or may be redirected by unresolved overlays. In a printed stage that imports files,
-/// only symbols private to the stage may be renamed or rewritten: they occur
-/// in the stage alone, under a spelling its imported files never use (see
+/// Includes, files imported by other shaders, and stages using an import
+/// dialect the target version does not process are printed conservatively
+/// (without renaming or AST transforms, and with macro-safe expression guards)
+/// unless they contain or share a unit with preprocessing that cannot be
+/// modeled. Stages are kept unchanged when their import closure is unresolved,
+/// contains preprocessing that cannot be modeled, or may be redirected by
+/// unresolved overlays. In a printed stage that imports files, only symbols
+/// private to the stage may be renamed or rewritten: they occur in the stage
+/// alone, under a spelling its imported files never use (see
 /// [`crate::group::Unit::open`]). Units without imports use the closed-set
 /// obfuscator.
 pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Externals, opts: &PackOptions) -> PackResult {
@@ -225,6 +333,7 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
     result.failed = failed;
     let pack_count = files.len();
     let overridden: BTreeSet<&str> = pack.iter().map(|s| s.id.as_str()).collect();
+    let pack_line_ns: BTreeSet<&str> = pack.iter().filter(|s| s.mentions_source_location).map(PackShader::namespace).collect();
 
     // Metadata stubs carry no preprocessing to scan: their summaries record
     // opaque preprocessing instead.
@@ -264,6 +373,24 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
         }
     }
 
+    // Add directive/macro stubs for lexically clean unparsed pack files (e.g.
+    // statement-fragment includes) so importing stages can still resolve them.
+    let mut unparsed_pack: Vec<&PackShader> = pack.iter().filter(|s| s.shader.is_err()).collect();
+    unparsed_pack.sort_by(|a, b| order_key(&a.id).cmp(&order_key(&b.id)));
+    for s in unparsed_pack {
+        if let Some(us) = &s.unparsed_stub {
+            let mut sh = us.shader.clone();
+            sh.minecraft = mc.cloned();
+            sh.uses_line_macro |= s.mentions_source_location || pack_line_ns.contains(s.namespace());
+            if !us.opaque.is_empty() {
+                stub_opaque.insert(s.id.clone(), us.opaque.clone());
+            }
+            stub_identifiers.insert(s.id.clone(), s.unparsed_identifiers.clone());
+            stub_ids.insert(s.id.clone());
+            files.push(GroupFile { id: s.id.clone(), shader: sh });
+        }
+    }
+
     let mut group = ShaderGroup::new(files, mc.cloned());
     let opaque: Vec<String> = group
         .files
@@ -284,14 +411,25 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
             if !opaque[f].is_empty() {
                 why.push(format!("preprocessing that cannot be modeled ({})", opaque[f]));
             }
-            if group.imported.contains(&f) {
-                why.push("imported by other shaders (shared include)".into());
-            } else if group.files[f].shader.kind == SourceKind::Include {
-                why.push("include file".into());
-            }
             why
         })
         .collect();
+    // Pack files printed conservatively (no renaming or AST transforms).
+    let mut minify_only: Vec<bool> = (0..pack_count)
+        .map(|f| group.imported.contains(&f) || group.files[f].shader.kind == SourceKind::Include)
+        .collect();
+    for f in 0..pack_count {
+        if minify_only[f] && kept[f].is_empty() {
+            if let Some(o) = group
+                .units
+                .iter()
+                .filter(|u| u.files.contains(&f))
+                .find_map(|u| u.files.iter().copied().find(|&i| i != f && !opaque[i].is_empty()))
+            {
+                kept[f].push(format!("shares a unit with {} which has preprocessing that cannot be modeled", group.files[o].id));
+            }
+        }
+    }
     let expected_kind = match ImportStyle::for_version(mc) {
         ImportStyle::MojImport => ImportKind::MojImport,
         ImportStyle::Shaderc => ImportKind::Include,
@@ -300,7 +438,7 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
         let f = unit.root;
         let shader = &group.files[f].shader;
         let imports = shader.imports();
-        if f < pack_count {
+        if f < pack_count && !minify_only[f] {
             let why = &mut kept[f];
             if opts.has_overlays && !imports.is_empty() {
                 why.push("pack.mcmeta declares overlays that may replace imported files".into());
@@ -313,10 +451,10 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
             if !imports.is_empty() && mc.is_none() {
                 why.push("imports cannot be resolved without a Minecraft version".into());
             } else if imports.iter().any(|d| matches!(d.kind, DirectiveKind::Import { kind, .. } if kind != expected_kind)) {
-                why.push("uses an import directive this version does not process".into());
+                minify_only[f] = true;
             }
         }
-        if f >= pack_count || kept.get(f).is_some_and(|w| !w.is_empty()) {
+        if f >= pack_count || kept.get(f).is_some_and(|w| !w.is_empty()) || minify_only.get(f).copied().unwrap_or(false) {
             unit.problems.push("pack does not assert a closed shader set".into());
         } else if !imports.is_empty() {
             // Imported files have potential callers in vanilla and other
@@ -347,15 +485,26 @@ pub fn process_overrides(pack: &[PackShader], vanilla: &Vanilla, externals: &Ext
         }
         None => opts.style,
     };
+    let imported = group.imported;
     result.files = group
         .files
         .into_iter()
         .take(pack_count)
+        .enumerate()
         .zip(kept)
-        .map(|(file, why)| {
-            let output = why.is_empty().then(|| match style {
-                PrintStyle::Minified => crate::print_minified_with_cost(&file.shader, &*cost).0,
-                PrintStyle::Pretty => crate::print(&file.shader, style),
+        .map(|((f, mut file), why)| {
+            let output = why.is_empty().then(|| {
+                if minify_only[f] {
+                    protect_all_expressions(&mut file.shader);
+                }
+                let mut out = match style {
+                    PrintStyle::Minified => crate::print_minified_with_cost(&file.shader, &*cost).0,
+                    PrintStyle::Pretty => crate::print(&file.shader, style),
+                };
+                if imported.contains(&f) && !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out
             });
             FileResult { id: file.id, output, kept: why }
         })
