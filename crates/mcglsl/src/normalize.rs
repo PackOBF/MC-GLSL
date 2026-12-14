@@ -191,6 +191,20 @@ impl Dumper {
                 self.block(&f.body);
                 self.w(")");
             }
+            ExternalItem::MacroBlock(m) => {
+                self.w("(macro-block ");
+                self.w(&m.name.name);
+                self.w(" (");
+                for (i, a) in m.args.iter().enumerate() {
+                    if i > 0 {
+                        self.w(" ");
+                    }
+                    self.expr(a);
+                }
+                self.w(") ");
+                self.block(&m.body);
+                self.w(")");
+            }
             ExternalItem::Empty(_) => self.w("(empty)"),
         }
         if self.depth == 0 {

@@ -60,6 +60,8 @@ macro_rules! visitor {
             fn visit_external_item(&mut self, it: & $($m)? ExternalItem) { $walk::external_item(self, it) }
             /// Visit a function definition and its signature and body by default.
             fn visit_function(&mut self, f: & $($m)? FunctionDefinition) { $walk::function(self, f) }
+            /// Visit a macro-call-headed block and its body by default.
+            fn visit_macro_block(&mut self, m: & $($m)? MacroBlock) { $walk::macro_block(self, m) }
             /// Visit a declaration and its descendants by default.
             fn visit_declaration(&mut self, d: & $($m)? Declaration) { $walk::declaration(self, d) }
             /// Visit a statement and its descendants by default.
@@ -130,6 +132,7 @@ macro_rules! visitor {
                     ExternalItem::Conditional(c) => conditional(v, c, |v, it| v.visit_external_item(it)),
                     ExternalItem::Declaration(d) => v.visit_declaration(d),
                     ExternalItem::Function(f) => v.visit_function(f),
+                    ExternalItem::MacroBlock(m) => v.visit_macro_block(m),
                     ExternalItem::Empty(_) => {}
                 }
             }
@@ -157,6 +160,15 @@ macro_rules! visitor {
                 params(v, & $($m)? f.prototype.params);
                 // The function body shares the parameter scope (GLSL spec 6.1.1).
                 for s in & $($m)? f.body.stmts { v.visit_stmt(s) }
+                v.leave_scope();
+            }
+
+            /// Visit a macro-call-headed block and its body.
+            pub fn macro_block<V: $Trait + ?Sized>(v: &mut V, m: & $($m)? MacroBlock) {
+                v.visit_ident(& $($m)? m.name, IdentRole::CallRef);
+                for a in & $($m)? m.args { v.visit_expr(a) }
+                v.enter_scope();
+                for s in & $($m)? m.body.stmts { v.visit_stmt(s) }
                 v.leave_scope();
             }
 
@@ -407,6 +419,11 @@ pub fn for_each_directive<'a>(items: &'a [ExternalItem], f: &mut dyn FnMut(&'a D
             }
             ExternalItem::Function(fun) => {
                 for s in &fun.body.stmts {
+                    stmt(s, f);
+                }
+            }
+            ExternalItem::MacroBlock(m) => {
+                for s in &m.body.stmts {
                     stmt(s, f);
                 }
             }

@@ -510,7 +510,7 @@ impl<'e> Checker<'e> {
                 ExternalItem::Declaration(d) => self.declaration(d, true),
                 ExternalItem::Function(f) => self.function(f),
                 ExternalItem::Directive(_) | ExternalItem::Empty(_) => {}
-                ExternalItem::Conditional(_) => {}
+                ExternalItem::Conditional(_) | ExternalItem::MacroBlock(_) => {}
             }
         }
     }

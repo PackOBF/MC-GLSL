@@ -211,8 +211,25 @@ pub enum ExternalItem {
     Declaration(Declaration),
     /// A function definition with a body.
     Function(FunctionDefinition),
+    /// A macro-call-headed block in an include fragment, e.g.
+    /// `TEXT_EFFECT(rgb(255, 0, 0)) { apply_shake(); }`.
+    MacroBlock(MacroBlock),
     /// A stray `;` at file scope.
     Empty(Span),
+}
+
+/// A macro invocation followed by a statement block (used in statement-fragment
+/// include files).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroBlock {
+    /// Macro name.
+    pub name: Ident,
+    /// Macro call arguments.
+    pub args: Vec<Expr>,
+    /// Following block body.
+    pub body: Block,
+    /// Source span of this node.
+    pub span: Span,
 }
 
 /// A function signature and its implementation.

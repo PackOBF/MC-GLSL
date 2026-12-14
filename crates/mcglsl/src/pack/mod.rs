@@ -125,6 +125,20 @@ fn protect_all_expressions(shader: &mut Shader) {
         contains_ident: bool,
     }
     impl VisitMut for Mark {
+        fn visit_macro_block(&mut self, m: &mut MacroBlock) {
+            self.visit_ident(&mut m.name, IdentRole::CallRef);
+            let argument = self.argument;
+            self.argument = true;
+            for a in &mut m.args {
+                self.visit_expr(a);
+            }
+            self.argument = argument;
+            self.enter_scope();
+            for s in &mut m.body.stmts {
+                self.visit_stmt(s);
+            }
+            self.leave_scope();
+        }
         fn visit_ident(&mut self, _: &mut Ident, _: IdentRole) {
             self.contains_ident = true;
         }

@@ -302,7 +302,7 @@ pub fn parse(src: &str, opts: &ParseOptions) -> Result<Shader, Diagnostics> {
             .with_location(Location { path: None, span: *sp, line: 0, column: 0, end_line: 0, end_column: 0 }),
         );
     }
-    let out = parser::Parser::new(lx.tokens, version, src.len(), opts.external_macros.as_deref()).parse();
+    let out = parser::Parser::new(lx.tokens, version, src.len(), opts.kind, opts.external_macros.as_deref()).parse();
     diags.extend(out.diagnostics);
     for d in &mut diags {
         if let Some(loc) = &d.location {

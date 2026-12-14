@@ -462,7 +462,7 @@ impl Printer<'_> {
     fn external_items(&mut self, items: &[ExternalItem]) {
         let mut prev_fn = false;
         for (i, it) in items.iter().enumerate() {
-            let is_fn = matches!(it, ExternalItem::Function(_));
+            let is_fn = matches!(it, ExternalItem::Function(_) | ExternalItem::MacroBlock(_));
             if self.pretty() && i > 0 && (is_fn || prev_fn) && !self.out.ends_with("\n\n") {
                 if !self.at_line_start() {
                     self.nl();
@@ -488,6 +488,22 @@ impl Printer<'_> {
                 self.prototype(&f.prototype);
                 self.sp();
                 self.block(&f.body);
+                self.end_line();
+            }
+            ExternalItem::MacroBlock(m) => {
+                self.begin_line(m.span);
+                self.ident(&m.name);
+                self.tok("(");
+                for (i, a) in m.args.iter().enumerate() {
+                    if i > 0 {
+                        self.tok(",");
+                        self.sp();
+                    }
+                    self.expr(a, prec::ASSIGN);
+                }
+                self.tok(")");
+                self.sp();
+                self.block(&m.body);
                 self.end_line();
             }
             ExternalItem::Empty(sp) => {

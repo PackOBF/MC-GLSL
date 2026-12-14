@@ -138,10 +138,10 @@ float computeValue(float inputVal) {
 }
 
 #[test]
-fn unparsed_macro_dsl_include_does_not_block_importing_stage() {
+fn macro_block_include_minifies_and_protects_importers() {
     let mc: McVersion = "1.21.4".parse().unwrap();
     let cfg_id = "minecraft:shaders/include/_config.glsl";
-    let cfg_src = "// Statement-level macro DSL (not standalone GLSL)\nTEXT_EFFECT(rgb(255, 0, 0)) {\n    apply_shake();\n}\n";
+    let cfg_src = "// Statement-level macro DSL\nTEXT_EFFECT(rgb(0xF8F858)) {\n    apply_shake();\n    apply_color(rgb(255, 80, 80));\n}\n";
     let utils_id = "minecraft:shaders/include/utils.glsl";
     let utils_src = "#define TEXT_EFFECT(C) if (check(C))\nvoid apply_shake() {}\nvoid runEffects() {\n#moj_import <minecraft:_config.glsl>\n}\n";
     let stage_id = "minecraft:shaders/core/text.vsh";
@@ -159,15 +159,17 @@ fn unparsed_macro_dsl_include_does_not_block_importing_stage() {
         PackShader::parse(stage_id, stage_src),
     ];
     let result = process_overrides(&pack, &Vanilla::None("test".into()), &Externals::default(), &opts);
-    // _config.glsl is still reported as failed and kept unchanged.
-    assert_eq!(result.failed.len(), 1);
-    assert_eq!(result.failed[0].0, cfg_id);
-    assert!(result.files.iter().find(|f| f.id == cfg_id).unwrap().output.is_none());
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    // _config.glsl parses as MacroBlock and minifies conservatively with hex literal preserved.
+    let cfg = result.files.iter().find(|f| f.id == cfg_id).unwrap();
+    assert!(cfg.kept.is_empty(), "{:?}", cfg.kept);
+    let cfg_out = cfg.output.as_ref().unwrap();
+    assert_eq!(cfg_out, "TEXT_EFFECT(rgb(0xF8F858)){apply_shake();apply_color(rgb(255,80,80));}\n");
     // utils.glsl is minified conservatively.
     let utils = result.files.iter().find(|f| f.id == utils_id).unwrap();
     assert!(utils.kept.is_empty(), "{:?}", utils.kept);
     assert!(utils.output.as_ref().unwrap().contains("runEffects"));
-    // text.vsh resolves through the _config.glsl stub and obfuscates its private local.
+    // text.vsh resolves through _config.glsl and obfuscates its private local.
     let stage = result.files.iter().find(|f| f.id == stage_id).unwrap();
     assert!(stage.kept.is_empty(), "{:?}", stage.kept);
     let out = stage.output.as_ref().unwrap();
@@ -176,10 +178,48 @@ fn unparsed_macro_dsl_include_does_not_block_importing_stage() {
 }
 
 #[test]
+fn unparsed_statement_fragment_include_does_not_block_importing_stage() {
+    let mc: McVersion = "1.21.4".parse().unwrap();
+    let cfg_id = "minecraft:shaders/include/_fragment.glsl";
+    let cfg_src = "// Standalone statement fragment (not valid top-level GLSL)\nif (flag) {\n    apply_shake();\n}\n";
+    let utils_id = "minecraft:shaders/include/utils.glsl";
+    let utils_src = "void apply_shake() {}\nvoid runEffects(bool flag) {\n#moj_import <minecraft:_fragment.glsl>\n}\n";
+    let stage_id = "minecraft:shaders/core/text.vsh";
+    let stage_src = "#version 150\n#moj_import <minecraft:utils.glsl>\nin vec3 Position;\nvoid main() {\n    vec4 localVertex = vec4(Position, 1.0);\n    gl_Position = localVertex;\n    runEffects(true);\n}\n";
+    let opts = PackOptions {
+        minecraft: Some(mc),
+        has_overlays: false,
+        style: PrintStyle::Minified,
+        obfuscate: Some(ObfuscateOptions::for_profile(Profile::Balanced)),
+        cost: None,
+    };
+    let pack = vec![
+        PackShader::parse(cfg_id, cfg_src),
+        PackShader::parse(utils_id, utils_src),
+        PackShader::parse(stage_id, stage_src),
+    ];
+    let result = process_overrides(&pack, &Vanilla::None("test".into()), &Externals::default(), &opts);
+    // _fragment.glsl is still reported as failed and kept unchanged.
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].0, cfg_id);
+    assert!(result.files.iter().find(|f| f.id == cfg_id).unwrap().output.is_none());
+    // utils.glsl is minified conservatively.
+    let utils = result.files.iter().find(|f| f.id == utils_id).unwrap();
+    assert!(utils.kept.is_empty(), "{:?}", utils.kept);
+    assert!(utils.output.as_ref().unwrap().contains("runEffects"));
+    // text.vsh resolves through the _fragment.glsl stub and obfuscates its private local.
+    let stage = result.files.iter().find(|f| f.id == stage_id).unwrap();
+    assert!(stage.kept.is_empty(), "{:?}", stage.kept);
+    let out = stage.output.as_ref().unwrap();
+    assert!(!out.contains("localVertex") && out.contains("runEffects(true)"), "{out}");
+    parse(out, &ParseOptions::for_path("shaders/core/text.vsh")).unwrap();
+}
+
+#[test]
 fn unparsed_include_with_opaque_preprocessing_still_keeps_importers() {
     let mc: McVersion = "1.21.4".parse().unwrap();
     let cfg_id = "minecraft:shaders/include/_opaque.glsl";
-    let cfg_src = "#define STR(x) #x\nTEXT_EFFECT(1) { apply(); }\n";
+    let cfg_src = "#define STR(x) #x\nif (flag) { apply(); }\n";
     let stage_id = "minecraft:shaders/core/text.vsh";
     let stage_src = "#version 150\n#moj_import <minecraft:_opaque.glsl>\nvoid main() { gl_Position = vec4(1.0); }\n";
     let opts = PackOptions {

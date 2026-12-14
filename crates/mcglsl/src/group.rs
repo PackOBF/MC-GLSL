@@ -73,6 +73,20 @@ fn protect_macro_expressions(shader: &mut Shader, names: &std::collections::Hash
         contains_macro: bool,
     }
     impl VisitMut for Mark<'_> {
+        fn visit_macro_block(&mut self, m: &mut MacroBlock) {
+            self.visit_ident(&mut m.name, IdentRole::CallRef);
+            let argument = self.argument;
+            self.argument = true;
+            for a in &mut m.args {
+                self.visit_expr(a);
+            }
+            self.argument = argument;
+            self.enter_scope();
+            for s in &mut m.body.stmts {
+                self.visit_stmt(s);
+            }
+            self.leave_scope();
+        }
         fn visit_ident(&mut self, i: &mut Ident, _: IdentRole) {
             self.contains_macro |= self.names.contains(&i.name);
         }
@@ -112,6 +126,20 @@ pub(crate) fn resolve_macro_guards(shader: &mut Shader, names: &std::collections
         lowered: usize,
     }
     impl VisitMut for Mark<'_, '_> {
+        fn visit_macro_block(&mut self, m: &mut MacroBlock) {
+            self.visit_ident(&mut m.name, IdentRole::CallRef);
+            let argument = self.argument;
+            self.argument = true;
+            for a in &mut m.args {
+                self.visit_expr(a);
+            }
+            self.argument = argument;
+            self.enter_scope();
+            for s in &mut m.body.stmts {
+                self.visit_stmt(s);
+            }
+            self.leave_scope();
+        }
         fn visit_ident(&mut self, i: &mut Ident, _: IdentRole) {
             self.contains_macro |= self.names.contains(&i.name);
         }

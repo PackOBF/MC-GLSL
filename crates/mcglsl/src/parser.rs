@@ -38,6 +38,7 @@ pub(crate) struct Parser {
     struct_names: HashSet<String>,
     macro_names: HashSet<String>,
     has_imports: bool,
+    is_include: bool,
     macro_argument: bool,
     depth: u32,
     prev_end: u32,
@@ -116,7 +117,13 @@ fn is_cond_open(d: &RawDirective) -> bool {
 }
 
 impl Parser {
-    pub(crate) fn new(toks: Vec<Token>, version: u32, src_len: usize, external_macros: Option<&HashSet<String>>) -> Parser {
+    pub(crate) fn new(
+        toks: Vec<Token>,
+        version: u32,
+        src_len: usize,
+        kind: crate::SourceKind,
+        external_macros: Option<&HashSet<String>>,
+    ) -> Parser {
         let mut macro_names = external_macros.cloned().unwrap_or_default();
         let mut has_imports = false;
         for t in &toks {
@@ -138,6 +145,7 @@ impl Parser {
         Parser {
             macro_names,
             has_imports,
+            is_include: kind == crate::SourceKind::Include,
             macro_argument: false,
             toks,
             pos: 0,
@@ -685,10 +693,58 @@ impl Parser {
             let sp = self.bump().span;
             return Ok(ExternalItem::Empty(sp));
         }
+        if self.is_macro_block_start() {
+            return self.macro_block().map(ExternalItem::MacroBlock);
+        }
         match self.declaration(true)? {
             DeclOrFn::Decl(d) => Ok(ExternalItem::Declaration(d)),
             DeclOrFn::Fn(f) => Ok(ExternalItem::Function(f)),
         }
+    }
+
+    fn is_macro_block_start(&self) -> bool {
+        if !self.is_include {
+            return false;
+        }
+        let Some(w) = self.word() else { return false };
+        if keywords::CORE_KEYWORDS.contains(&w)
+            || is_type_keyword(w, self.version)
+            || matches!(w, "layout" | "subroutine" | "struct" | "precision")
+        {
+            return false;
+        }
+        if !self.at_punct_n(1, "(") {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut n = 1;
+        loop {
+            match self.peek_n(n) {
+                None => return false,
+                Some(Token { tok: Tok::Directive(_), .. }) => return false,
+                Some(t) if t.is_punct("(") => depth += 1,
+                Some(t) if t.is_punct(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.at_punct_n(n + 1, "{");
+                    }
+                }
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+
+    fn macro_block(&mut self) -> PResult<MacroBlock> {
+        let start = self.start();
+        let name = self.ident("identifier")?;
+        let previous = self.macro_argument;
+        self.macro_argument = true;
+        let args = self.call_args();
+        self.macro_argument = previous;
+        let args = args?;
+        let body = self.block()?;
+        Ok(MacroBlock { name, args, body, span: self.span_from(start) })
     }
 
     fn declaration(&mut self, allow_fn: bool) -> PResult<DeclOrFn> {

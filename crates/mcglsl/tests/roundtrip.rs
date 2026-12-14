@@ -360,3 +360,35 @@ fn directive_strings_preserve_contents() {
 "#;
     assert_eq!(rt(src), src);
 }
+
+#[test]
+fn macro_blocks_in_includes_roundtrip_and_reject_in_stages() {
+    let src = r#"// config fragment
+TEXT_EFFECT_WITH_SHADOW(rgb(0xF8F858)) {
+    apply_wavy();
+    apply_color(rgb(80, 255, 80));
+}
+TEXT_EFFECT((a + b), 0.5) {
+    apply_rainbow();
+}
+EMPTY_MACRO() {}
+"#;
+    let inc = ParseOptions::for_path("shaders/include/_config.glsl");
+    let sh = parse(src, &inc).unwrap();
+    let min = print(&sh, PrintStyle::Minified);
+    let pretty = print(&sh, PrintStyle::Pretty);
+    assert_eq!(
+        min,
+        "TEXT_EFFECT_WITH_SHADOW(rgb(0xF8F858)){apply_wavy();apply_color(rgb(80,255,80));}TEXT_EFFECT((a+b),0.5){apply_rainbow();}EMPTY_MACRO(){}\n"
+    );
+    let sh_min = parse(&min, &inc).unwrap();
+    let sh_pretty = parse(&pretty, &inc).unwrap();
+    assert_eq!(normalize(&sh), normalize(&sh_min));
+    assert_eq!(normalize(&sh), normalize(&sh_pretty));
+    assert_eq!(print(&sh_min, PrintStyle::Minified), min);
+    assert_eq!(print(&sh_pretty, PrintStyle::Pretty), pretty);
+
+    // Stages must still reject return-type-less `ident(...) { ... }`.
+    let stage = ParseOptions::for_path("shaders/core/text.vsh");
+    assert!(parse(src, &stage).is_err());
+}
