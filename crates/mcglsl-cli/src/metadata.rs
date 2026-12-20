@@ -99,7 +99,7 @@ pub fn generate(version_dir: &Path, inventory_path: &Path, mc: &McVersion) -> Re
 
 /// version found in the corpus.
 pub fn command(args: &crate::Args) -> Result<std::process::ExitCode, String> {
-    let corpus = Path::new(args.get("--corpus").unwrap_or("vanilla-shaders/vanilla"));
+    let corpus = Path::new(args.get("--corpus").unwrap_or("shaders/vanilla"));
     let data = Path::new(args.get("--data").unwrap_or("data/minecraft"));
     let out = Path::new(args.get("--out").unwrap_or(DEFAULT_DIR));
     let check = args.has("--check");

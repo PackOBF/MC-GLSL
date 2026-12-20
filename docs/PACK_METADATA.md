@@ -118,7 +118,9 @@ These are the exports generated from the current corpus. Raw DEFLATE uses libdef
 | 26.1 | 88 | 30,114 | 4,492 |
 | 26.2 | 80 | 27,110 | 4,417 |
 | 26.3 | 89 | 34,688 | 5,680 |
-| **Total** | 1,006 | **301,936** | **45,287** |
+| 26.4 | 93 | 37,110 | 6,144 |
+| 26.4.1 | 93 | 37,112 | 6,142 |
+| **Total** | 1,192 | **376,158** | **57,573** |
 
 In 26.3, the file summaries take about 24 KB of the 34.7 KB. Most of that is symbol-spelling indices and import lists. The string table takes 6.5 KB and the pairings 2.8 KB. The current corpus contains no unparsed or opaque vanilla files and no vanilla stage imported by another stage. Synthetic tests cover those cases.
 

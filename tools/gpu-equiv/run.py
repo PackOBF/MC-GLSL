@@ -502,7 +502,7 @@ def main():
     parser.add_argument("--probe", action="store_true", help="build runner and print the selected OpenGL renderer")
     parser.add_argument("--work", type=Path, default=ROOT / "out/gpu-equiv")
     parser.add_argument("--report", type=Path, default=ROOT / "reports/gpu-equiv")
-    parser.add_argument("--vanilla", type=Path, default=ROOT / "vanilla-shaders/vanilla")
+    parser.add_argument("--vanilla", type=Path, default=ROOT / "shaders/vanilla")
     parser.add_argument("--corpus", type=Path, default=ROOT / "out/corpus")
     args = parser.parse_args()
     if not (10 <= args.samples <= 64 and 10 <= args.confirm_samples <= 64

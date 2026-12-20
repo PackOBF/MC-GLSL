@@ -142,7 +142,7 @@ fn partial_packs_link_against_unchanged_vanilla() {
         .canonicalize()
         .unwrap();
     let tmp = std::env::temp_dir().join(format!("mcglsl-pack-{}", std::process::id()));
-    let vanilla_dir = repo.join("vanilla-shaders/vanilla/v1-21-4");
+    let vanilla_dir = repo.join("shaders/vanilla/v1-21-4");
     let vanilla = vanilla_sources(&vanilla_dir);
     let fog = &vanilla.files[FOG];
     let position = &vanilla.files[POSITION];

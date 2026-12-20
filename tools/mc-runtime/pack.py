@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CORPUS = ROOT / "vanilla-shaders" / "vanilla"
+CORPUS = ROOT / "shaders" / "vanilla"
 PACKS = ROOT / "out" / "runtime-packs"
 VERSIONS = json.loads((HERE / "versions.json").read_text(encoding="utf-8"))["versions"]
 SHADER_PREFIX = "assets/minecraft/shaders/"

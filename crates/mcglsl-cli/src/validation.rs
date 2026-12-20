@@ -197,7 +197,7 @@ pub(crate) fn command(args: &Args) -> Result<ExitCode, String> {
         Path::new(args.get("--data").unwrap_or("data/minecraft")).join(format!("{mc}.json"));
     let data: Value = serde_json::from_str(&read(&data_path.to_string_lossy())?)
         .map_err(|e| format!("{}: {e}", data_path.display()))?;
-    let vanilla = Path::new(args.get("--corpus").unwrap_or("vanilla-shaders/vanilla"))
+    let vanilla = Path::new(args.get("--corpus").unwrap_or("shaders/vanilla"))
         .join(format!("v{}", mc.to_string().replace('.', "-")));
     let resolver = PackResolver {
         pack: args

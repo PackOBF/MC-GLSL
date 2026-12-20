@@ -9,7 +9,7 @@ use std::process::Command;
 #[test]
 fn vanilla_corpus() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let corpus = root.join("vanilla-shaders/vanilla");
+    let corpus = root.join("shaders/vanilla");
     if !corpus.is_dir() {
         panic!("corpus missing at {} (this test does not silently pass without it)", corpus.display());
     }
@@ -37,12 +37,12 @@ fn vanilla_corpus() {
 
     // Size regression pins (sum of per-file raw / libdeflate level-12 sizes;
     // docs/SIZE_HISTORY.md). Lower them when the output improves.
-    let pins = [("minified", 486194, 239497)];
+    let pins = [("minified", 623380, 302151)];
     for (k, raw, deflate) in pins {
         assert!(s[k]["raw"].as_u64().unwrap() <= raw, "{k} raw grew: {}", s[k]["raw"]);
         assert!(s[k]["deflate"].as_u64().unwrap() <= deflate, "{k} deflate grew: {}", s[k]["deflate"]);
     }
-    let obf_pins = [("conservative", 435054, 228974), ("balanced", 389310, 215728), ("aggressive", 327282, 198193)];
+    let obf_pins = [("conservative", 551714, 287680), ("balanced", 492458, 269843), ("aggressive", 419024, 248934)];
     let mut prev = (s["minified"]["raw"].as_u64().unwrap(), s["minified"]["deflate"].as_u64().unwrap());
     for (p, raw, deflate) in obf_pins {
         let o = &a["obfuscated"][p];

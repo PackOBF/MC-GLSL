@@ -85,7 +85,8 @@ pub const RESERVED_WORDS: &[&str] = &[
     "filter", "sizeof", "cast", "namespace", "using", "common", "partition", "active", "image1DShadow",
     "image2DShadow", "image1DArrayShadow", "image2DArrayShadow", "imageBuffer", "iimageBuffer",
     "uimageBuffer", "row_major", "packed", "lowp", "mediump", "highp", "precision", "sampler", "texture1D",
-    "texture2D", "texture3D", "textureCube", "subpassInput", "demote", "terminateInvocation",
+    "texture2D", "texture3D", "textureCube", "subpassInput", "isubpassInput", "usubpassInput", "subpassInputMS",
+    "isubpassInputMS", "usubpassInputMS", "demote", "terminateInvocation",
 ];
 
 /// True if `w` must never be used as a user identifier (keyword in any

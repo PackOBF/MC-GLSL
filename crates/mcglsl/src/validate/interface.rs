@@ -266,6 +266,9 @@ fn binding_matches(ty: &Ty, expected: &str) -> Option<bool> {
         "TEXEL_BUFFER" => {
             matches!(ty, Ty::Opaque(s) if (s.contains("sampler") || s.contains("texture")) && s.ends_with("Buffer"))
         }
+        "INPUT_ATTACHMENT" => {
+            matches!(ty, Ty::Opaque(s) if s.contains("subpassInput"))
+        }
         "UNIFORM_BUFFER" => false,
         "float" => matches!(
             ty,

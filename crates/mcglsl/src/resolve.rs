@@ -147,7 +147,7 @@ impl IncludeResolver for MemoryResolver {
 
 /// Filesystem resolver. Maps namespaces to directories that contain `shaders/`
 /// (for a resource pack: `<pack>/assets/<ns>`; for the vanilla corpus:
-/// `vanilla-shaders/vanilla/<version>`).
+/// `shaders/vanilla/<version>`).
 #[derive(Clone, Debug, Default)]
 pub struct FsResolver {
     /// Filesystem roots keyed by resource namespace.

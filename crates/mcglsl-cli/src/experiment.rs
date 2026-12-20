@@ -58,7 +58,7 @@ fn sizes_for(corpus: &Path, data: &Path, o: &ObfuscateOptions) -> Result<HashMap
 }
 
 pub fn run(args: &Args) -> Result<ExitCode, String> {
-    let corpus = PathBuf::from(args.get("--corpus").unwrap_or("vanilla-shaders/vanilla"));
+    let corpus = PathBuf::from(args.get("--corpus").unwrap_or("shaders/vanilla"));
     let data = PathBuf::from(args.get("--data").unwrap_or("data/minecraft"));
     let base_spec = args.get("--base").unwrap_or("balanced");
     let base = sizes_for(&corpus, &data, &options(base_spec)?)?;

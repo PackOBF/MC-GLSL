@@ -101,7 +101,7 @@ fn mc_id(dir: &str) -> String {
 }
 
 pub fn run(args: &Args) -> Result<ExitCode, String> {
-    let corpus = PathBuf::from(args.get("--corpus").unwrap_or("vanilla-shaders/vanilla"));
+    let corpus = PathBuf::from(args.get("--corpus").unwrap_or("shaders/vanilla"));
     let data_dir = PathBuf::from(args.get("--data").unwrap_or("data/minecraft"));
     let out_dir = PathBuf::from(args.get("--out").unwrap_or("out/corpus"));
     let reports = PathBuf::from(args.get("--reports").unwrap_or("reports"));

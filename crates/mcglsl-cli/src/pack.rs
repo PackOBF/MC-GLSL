@@ -93,20 +93,73 @@ fn active_overlays(meta: &Value, pack_format: Format) -> Option<Vec<&str>> {
 
 pub(super) fn infer_version(meta: &Value, args: &Args) -> Option<McVersion> {
     let (min, max) = format_range(&meta["pack"])?;
-    // Infer a single version only when the pack format identifies it.
-    let mut matches = BTreeSet::new();
-    for (version, version_format) in known_formats(args) {
-        if (min..=max).contains(&version_format) {
-            matches.insert(version);
+    // An open-ended or non-exact range can also cover releases outside the inventory.
+    if !(min == max || (min.0 == max.0 && max.1 == i32::MAX as u64)) {
+        return None;
+    }
+    let mut matches: Vec<(McVersion, Format)> = known_formats(args)
+        .into_iter()
+        .filter(|(_, version_format)| (min..=max).contains(version_format))
+        .collect();
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.dedup_by(|a, b| a.0 == b.0);
+    if matches.is_empty() {
+        return None;
+    }
+    if matches.len() == 1 {
+        return Some(matches.remove(0).0);
+    }
+    // Multiple releases can share one pack format (e.g. hotfixes 26.4 and 26.4.1).
+    // Infer a version only when every matched release has the exact same pack
+    // format, import dialect, and vanilla shader context.
+    let first_format = matches[0].1;
+    let first_style = mcglsl::resolve::ImportStyle::for_version(Some(&matches[0].0));
+    if matches.iter().any(|(v, f)| {
+        *f != first_format || mcglsl::resolve::ImportStyle::for_version(Some(v)) != first_style
+    }) {
+        return None;
+    }
+    let equivalent = if let Some(dir) = args.get("--data") {
+        let signature = |v: &McVersion| -> Option<(Value, Value, Value)> {
+            let path = Path::new(dir).join(format!("{v}.json"));
+            let inv: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            Some((inv["preprocessing"].clone(), inv["shader_files"].clone(), inv["contexts"].clone()))
+        };
+        let base = signature(&matches[0].0)?;
+        matches[1..].iter().all(|(v, _)| signature(v).as_ref() == Some(&base))
+    } else {
+        let signature = |v: &McVersion| -> Option<_> {
+            let e = metadata::embedded_for(v)?.ok()?;
+            Some((
+                e.corpus_digest,
+                e.observes_source_location,
+                e.preserved_names,
+                e.pairings,
+                (
+                    e.externals.names,
+                    e.externals.varyings,
+                    e.externals.fragment_outputs,
+                    e.externals.defines,
+                ),
+                e.files,
+            ))
+        };
+        let base = signature(&matches[0].0)?;
+        matches[1..].iter().all(|(v, _)| signature(v).as_ref() == Some(&base))
+    };
+    if !equivalent {
+        return None;
+    }
+    if let Some(meta_ver) = args
+        .get("--metadata")
+        .and_then(|path| read_export(path).ok())
+        .map(|e| e.minecraft)
+    {
+        if matches.iter().any(|(v, _)| *v == meta_ver) {
+            return Some(meta_ver);
         }
     }
-    // An open-ended or non-exact range can also cover releases outside the inventory.
-    let version = matches.pop_first()?;
-    if matches.is_empty() && (min == max || (min.0 == max.0 && max.1 == i32::MAX as u64)) {
-        Some(version)
-    } else {
-        None
-    }
+    matches.pop().map(|(v, _)| v)
 }
 
 /// `(version, pack format)` of every known release: from `--data DIR` when

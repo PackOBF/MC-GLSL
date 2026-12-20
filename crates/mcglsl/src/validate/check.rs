@@ -334,6 +334,19 @@ impl<'e> Checker<'e> {
                     self.err(n.span, "not-a-type", msg);
                     Ty::Unknown
                 }
+                None if self.env.vulkan
+                    && matches!(
+                        n.name.as_str(),
+                        "subpassInput"
+                            | "isubpassInput"
+                            | "usubpassInput"
+                            | "subpassInputMS"
+                            | "isubpassInputMS"
+                            | "usubpassInputMS"
+                    ) =>
+                {
+                    Ty::Opaque(n.name.clone())
+                }
                 None => {
                     match crate::keywords::type_keyword_version(&n.name) {
                         Some(v) => self.unavailable(n.span, v, &format!("type `{}`", n.name)),

@@ -420,6 +420,20 @@ impl Renderer<'_> {
         }
     }
 
+    fn vector_len(&self, id: &str) -> Option<u32> {
+        let ty = if let Some(&(f, i)) = self.defs.get(id) {
+            self.functions[f][i].operands.first()?
+        } else if let Some((_, ops)) = self.globals.get(id) {
+            ops.first()?
+        } else {
+            return None;
+        };
+        match self.globals.get(ty) {
+            Some((op, ops)) if op == "OpTypeVector" && ops.len() == 2 => ops[1].parse().ok(),
+            _ => None,
+        }
+    }
+
     fn operand(&mut self, o: &str) -> String {
         if !o.starts_with('%') {
             return o.to_string();
@@ -463,7 +477,28 @@ impl Renderer<'_> {
             }).collect();
             let seg = self.functions[f][i].seg;
             let place = if pinned(&op) { format!("@B{block}.{seg}") } else { String::new() };
-            format!("({op}{place} {}{})", ops.join(" "), self.decor(id))
+            let decor = self.decor(id);
+            if op == "OpVectorShuffle" && decor.is_empty() && operands.len() >= 4 && operands[1] == operands[2] {
+                if let Some((top, tops)) = self.globals.get(&operands[0]) {
+                    if top == "OpTypeVector" && tops.len() == 2 {
+                        let v_len = self.vector_len(&operands[1]);
+                        let comps: Option<Vec<u32>> = operands[3..].iter().map(|c| c.parse::<u32>().ok()).collect();
+                        if let (Some(n), Some(comps)) = (v_len, comps) {
+                            if comps.iter().all(|&c| c < n) {
+                                let elem = self.global(&tops[0], 0);
+                                let parts: Vec<String> = comps
+                                    .iter()
+                                    .map(|c| format!("(OpCompositeExtract {elem} {} {c})", ops[1]))
+                                    .collect();
+                                let s = format!("(OpCompositeConstruct {} {})", ops[0], parts.join(" "));
+                                self.memo.insert(id.to_string(), s.clone());
+                                return s;
+                            }
+                        }
+                    }
+                }
+            }
+            format!("({op}{place} {}{decor})", ops.join(" "))
         };
         self.memo.insert(id.to_string(), s.clone());
         s
@@ -554,6 +589,19 @@ mod tests {
         let c = module(decls, "%72 = OpLoad %6 %71\n%73 = OpExtInst %6 %1 Modf %11 %71\nOpStore %10 %72\n");
         let d = module(decls, "%73 = OpExtInst %6 %1 Modf %11 %71\n%72 = OpLoad %6 %71\nOpStore %10 %72\n");
         assert_ne!(render(&c).unwrap(), render(&d).unwrap());
+    }
+
+    #[test]
+    fn vector_shuffle_matches_composite_construct_of_extracts() {
+        let decls = "%20 = OpTypeVector %6 4\n%21 = OpTypeVector %6 3\n%22 = OpTypePointer Input %20\n%23 = OpVariable %22 Input\n%24 = OpTypePointer Output %21\n%25 = OpVariable %24 Output\n";
+        let shuffle = module(decls, "%30 = OpLoad %20 %23\n%31 = OpVectorShuffle %21 %30 %30 0 1 2\nOpStore %25 %31\n");
+        let construct = module(
+            decls,
+            "%30 = OpLoad %20 %23\n%31 = OpCompositeExtract %6 %30 0\n%32 = OpCompositeExtract %6 %30 1\n%33 = OpCompositeExtract %6 %30 2\n%34 = OpCompositeConstruct %21 %31 %32 %33\nOpStore %25 %34\n",
+        );
+        assert_eq!(render(&shuffle).unwrap(), render(&construct).unwrap());
+        let diff_swizzle = module(decls, "%30 = OpLoad %20 %23\n%31 = OpVectorShuffle %21 %30 %30 0 2 1\nOpStore %25 %31\n");
+        assert_ne!(render(&shuffle).unwrap(), render(&diff_swizzle).unwrap());
     }
 
     #[test]

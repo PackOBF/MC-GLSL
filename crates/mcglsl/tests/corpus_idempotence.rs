@@ -22,7 +22,7 @@ fn walk(d: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn library_and_cost_guarded_minify_are_fixed_points() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vanilla-shaders/vanilla");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/vanilla");
     let mut files = vec![];
     walk(&root, &mut files);
     if files.is_empty() {

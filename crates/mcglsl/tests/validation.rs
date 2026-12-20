@@ -324,4 +324,44 @@ mod enabled {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "validation-incomplete");
     }
+
+    #[test]
+    fn subpass_input_and_input_attachment_binding_in_26_4() {
+        let vs = "#version 330\nvoid main() { gl_Position = vec4(0.0); }\n";
+        let fs = "#version 330\nlayout(input_attachment_index = 0) uniform subpassInput DepthBoundsSampler;\nlayout(location = 0) out vec4 fragColor;\nvoid main() { fragColor = subpassLoad(DepthBoundsSampler); }\n";
+        let v = parse(vs, &ParseOptions::for_path("test.vsh")).unwrap();
+        let f = parse(fs, &ParseOptions::for_path("test.fsh")).unwrap();
+        let version = McVersion(vec![26, 4]);
+        let ctx = ValidationContext {
+            name: "26.4",
+            minecraft: &version,
+            backend: ValidationBackend::OpenGl,
+            defines: &[],
+            resolver: &MemoryResolver::new(),
+        };
+        let ok_bindings = PipelineBindings {
+            attributes: vec![],
+            resources: vec![("DepthBoundsSampler".into(), "INPUT_ATTACHMENT".into())],
+        };
+        let res = validate_pipeline(
+            StageSource { id: "test.vsh", shader: &v, source: vs },
+            StageSource { id: "test.fsh", shader: &f, source: fs },
+            &ctx,
+            &ok_bindings,
+        );
+        assert!(res.checked && res.diagnostics.is_empty(), "{res:?}");
+
+        let bad_bindings = PipelineBindings {
+            attributes: vec![],
+            resources: vec![("DepthBoundsSampler".into(), "COMBINED_IMAGE_SAMPLER".into())],
+        };
+        let res = validate_pipeline(
+            StageSource { id: "test.vsh", shader: &v, source: vs },
+            StageSource { id: "test.fsh", shader: &f, source: fs },
+            &ctx,
+            &bad_bindings,
+        );
+        assert!(res.checked && !res.has_errors(), "{res:?}");
+        assert!(res.diagnostics.iter().any(|d| d.code == "resource-type"), "{res:?}");
+    }
 }

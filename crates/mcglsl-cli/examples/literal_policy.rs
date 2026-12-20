@@ -80,7 +80,7 @@ impl VisitMut for Apply {
 }
 
 fn main() {
-    let corpus = std::env::args().nth(1).unwrap_or("vanilla-shaders/vanilla".into());
+    let corpus = std::env::args().nth(1).unwrap_or("shaders/vanilla".into());
     let policies: Vec<(&str, Policy)> = vec![
         ("original", Policy(|t, _| t.to_string())),
         ("shortest", Policy(|_, d| shortest_decimal(d))),

@@ -396,7 +396,7 @@ def main():
         version = data["minecraft_version"]
         if args.only and version not in args.only:
             continue
-        root = ROOT / "vanilla-shaders/vanilla" / f"v{version.replace('.', '-')}"
+        root = ROOT / "shaders/vanilla" / f"v{version.replace('.', '-')}"
         available = data["contexts"]
         inventory[version] = {
             "contexts": len(available),

@@ -109,6 +109,28 @@
         "data_minor": 0
       },
       "java_major": 25
+    },
+    "26.4": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/939140a66838424aa7b3e2e2457bdfba2577f29c/26.4.json",
+      "client_sha1": "4c2bf9e253762186ec9d85a4583ace96caa2a82e",
+      "pack_version": {
+        "resource_major": 104,
+        "resource_minor": 0,
+        "data_major": 129,
+        "data_minor": 0
+      },
+      "java_major": 25
+    },
+    "26.4.1": {
+      "metadata_url": "https://piston-meta.mojang.com/v1/packages/2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json",
+      "client_sha1": "c51ee711a01fe08367403248f57ab6be85b372ac",
+      "pack_version": {
+        "resource_major": 104,
+        "resource_minor": 0,
+        "data_major": 129,
+        "data_minor": 0
+      },
+      "java_major": 25
     }
   }
 }

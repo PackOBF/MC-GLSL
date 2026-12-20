@@ -41,23 +41,24 @@ fn check(src: &str) -> bool {
         assert_eq!(print(&sh2, style), out, "{style:?} not idempotent\n--- input:\n{src}");
     }
     check_obfuscation(src, &sh);
-    // Exercise transformations on a complete stage as well as the include API.
-    let mut stage = sh.clone();
-    stage.kind = mcglsl::SourceKind::Stage(mcglsl::ShaderStage::Fragment);
-    check_obfuscation(src, &stage);
-    #[cfg(feature = "validation")]
-    {
-        use mcglsl::validate::{validate_stage, StageSource, ValidationBackend, ValidationContext};
-        let resolver = mcglsl::MemoryResolver::default();
-        let minecraft = mcglsl::McVersion(vec![26, 3]);
-        let context = ValidationContext {
-            name: "generated",
-            minecraft: &minecraft,
-            backend: ValidationBackend::Vulkan,
-            defines: &[],
-            resolver: &resolver,
-        };
-        let _ = validate_stage(StageSource { id: "minecraft:shaders/core/test.fsh", shader: &stage, source: src }, &context);
+    // Exercise transformations on a complete stage as well as the include API
+    // whenever the input is also valid as a standalone stage.
+    if let Ok(stage) = parse(src, &ParseOptions { kind: mcglsl::SourceKind::Stage(mcglsl::ShaderStage::Fragment), ..opts() }) {
+        check_obfuscation(src, &stage);
+        #[cfg(feature = "validation")]
+        {
+            use mcglsl::validate::{validate_stage, StageSource, ValidationBackend, ValidationContext};
+            let resolver = mcglsl::MemoryResolver::default();
+            let minecraft = mcglsl::McVersion(vec![26, 3]);
+            let context = ValidationContext {
+                name: "generated",
+                minecraft: &minecraft,
+                backend: ValidationBackend::Vulkan,
+                defines: &[],
+                resolver: &resolver,
+            };
+            let _ = validate_stage(StageSource { id: "minecraft:shaders/core/test.fsh", shader: &stage, source: src }, &context);
+        }
     }
     true
 }
@@ -206,7 +207,7 @@ fn random_token_soup_never_panics() {
 
 #[test]
 fn mutated_corpus_files() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vanilla-shaders/vanilla/v26-3/shaders");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/vanilla/v26-3/shaders");
     let mut files = Vec::new();
     for sub in ["core", "include", "post"] {
         if let Ok(rd) = std::fs::read_dir(root.join(sub)) {

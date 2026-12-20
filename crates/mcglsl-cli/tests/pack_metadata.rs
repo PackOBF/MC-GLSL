@@ -96,7 +96,7 @@ struct Version {
 
 fn versions() -> Vec<Version> {
     let repo = repo();
-    let corpus = repo.join("vanilla-shaders/vanilla");
+    let corpus = repo.join("shaders/vanilla");
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(&corpus) else { return out };
     for e in rd {
@@ -410,7 +410,7 @@ fn imported_source_location_and_stringify_macros() {
 }
 
 fn fog_importer() -> Option<(String, String)> {
-    let v = repo().join("vanilla-shaders/vanilla/v1-21-4");
+    let v = repo().join("shaders/vanilla/v1-21-4");
     Some(("shaders/core/position.vsh".into(), fs::read_to_string(v.join("shaders/core/position.vsh")).ok()?))
 }
 
@@ -426,7 +426,7 @@ fn override_changes_import_closure() {
     let work = scratch("closure");
     let input = work.join("in");
     let vanilla_fog =
-        fs::read_to_string(repo().join("vanilla-shaders/vanilla/v1-21-4/shaders/include/fog.glsl")).unwrap();
+        fs::read_to_string(repo().join("shaders/vanilla/v1-21-4/shaders/include/fog.glsl")).unwrap();
     let fog = format!("#version 150\n#moj_import <extra.glsl>\n{}", vanilla_fog.replacen("#version 150\n", "", 1));
     make_pack(
         &input,
@@ -442,7 +442,7 @@ fn override_changes_import_closure() {
         &work,
         &input,
         &work.join("src"),
-        &["--obfuscate", "--mc-version", "1.21.4", "--vanilla-dir", repo().join("vanilla-shaders/vanilla/v1-21-4").to_str().unwrap()],
+        &["--obfuscate", "--mc-version", "1.21.4", "--vanilla-dir", repo().join("shaders/vanilla/v1-21-4").to_str().unwrap()],
     );
     assert_eq!(meta.files, src.files);
     assert_eq!(meta.kept(), src.kept());
@@ -524,7 +524,7 @@ fn offline_run_outside_the_checkout() {
 #[test]
 fn exports_are_current() {
     let repo = repo();
-    if !repo.join("vanilla-shaders/vanilla").is_dir() {
+    if !repo.join("shaders/vanilla").is_dir() {
         eprintln!("SKIPPED: vanilla corpus not present");
         return;
     }
@@ -689,6 +689,37 @@ fn open_stage_renames_match_sources() {
             }
             fs::remove_dir_all(work.join(format!("case{i}")).join("meta")).unwrap();
             fs::remove_dir_all(work.join(format!("case{i}")).join("src")).unwrap();
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+/// 26.4 and 26.4.1 share pack format [104, 0] and identical vanilla shaders:
+/// offline version inference from pack.mcmeta succeeds without --mc-version
+/// and matches `--vanilla-dir` for both releases.
+#[test]
+fn shared_pack_format_infers_version_for_26_4_and_26_4_1() {
+    let work = scratch("shared-format-26-4");
+    let input = work.join("pack");
+    let stage = "#version 330\n#extension GL_ARB_separate_shader_objects : require\n#include <minecraft:fullscreen_triangle.glsl>\n\nlayout(location = 0) out vec2 texCoord;\n\nvoid main() {\n    vec2 screenPosition = fullscreen_triangle_position();\n    gl_Position = vec4(screenPosition, 0.0, 1.0);\n    texCoord = screenPosition * 0.5 + 0.5;\n}\n";
+    make_pack(&input, &mcmeta(104, 0), &[("shaders/core/custom.vsh".into(), stage.into())]);
+    let inferred = process(&work, &input, &work.join("inferred"), &["--obfuscate", "--profile", "aggressive"]);
+    assert!(inferred.ok, "{}", inferred.stderr);
+    assert!(inferred.kept().is_empty(), "{:?}", inferred.kept());
+    let out = inferred.text("assets/minecraft/shaders/core/custom.vsh");
+    assert!(out.len() < stage.len() && out.contains("fullscreen_triangle_position"), "{out}");
+    for ver in ["26.4", "26.4.1"] {
+        let explicit = process(&work, &input, &work.join(format!("exp-{ver}")), &["--obfuscate", "--profile", "aggressive", "--mc-version", ver]);
+        assert!(explicit.ok, "{}", explicit.stderr);
+        assert_eq!(inferred.files, explicit.files, "{ver}");
+        if let Some(v) = versions().into_iter().find(|v| v.name == ver) {
+            let src = process(
+                &work,
+                &input,
+                &work.join(format!("src-{ver}")),
+                &["--obfuscate", "--profile", "aggressive", "--mc-version", ver, "--vanilla-dir", v.dir.to_str().unwrap()],
+            );
+            assert_eq!(inferred.files, src.files, "{ver} vs --vanilla-dir");
         }
     }
     fs::remove_dir_all(work).unwrap();
